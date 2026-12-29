@@ -1,0 +1,51 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "01MB22TGE93CW3AK86R8DMNSW6",
+  "session_id": "a4c78548-43b5-4f51-9fe1-32370d16bcbe",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-29T23:40:31.423721113Z",
+  "branch": "feat/mobile-app-mvp",
+  "checkpoints_count": 3,
+  "save_step_count": 4,
+  "files_touched": [
+    ".gitignore",
+    "src/appServer.mjs",
+    "src/sizingEngine.mjs",
+    "src/store.mjs",
+    "tests/app.test.mjs"
+  ],
+  "agent": "Antigravity",
+  "model": "gemini-4-neon-high",
+  "turn_id": "f1148e2dbffb",
+  "token_usage": {
+    "input_tokens": 432421,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 8260280,
+    "output_tokens": 48702,
+    "api_call_count": 32
+  },
+  "session_token_usage": {
+    "input_tokens": 946545,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 14325291,
+    "output_tokens": 118036,
+    "api_call_count": 82
+  },
+  "redaction": {
+    "replacements": 48,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 48,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "session_metrics": {
+    "turn_count": 10
+  }
+}

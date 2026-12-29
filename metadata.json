@@ -1,0 +1,43 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "01MB22TGE93CW3AK86R8DMNSW6",
+  "strategy": "manual-commit",
+  "branch": "feat/mobile-app-mvp",
+  "checkpoints_count": 3,
+  "files_touched": [
+    ".gitignore",
+    "src/appServer.mjs",
+    "src/sizingEngine.mjs",
+    "src/store.mjs",
+    "tests/app.test.mjs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 432421,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 8260280,
+    "output_tokens": 48702,
+    "api_call_count": 32
+  },
+  "redaction": {
+    "replacements": 48,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 48,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

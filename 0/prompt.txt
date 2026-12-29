@@ -1,0 +1,59 @@
+is pstack plugin enabled?
+
+---
+
+is there a poteto mode skill that u can see
+
+---
+
+Currently, for how we do the realistic trial generation, we first use we first try to generate like this 3D, sort of like mesh map, and then we use that to do like the final generation stage. What do you think about this sort of linear pipeline? Like, are there better ways to do like realistic try-ons for fashion and like what downsides do we have in our current approach?
+
+---
+
+can u check feat/tryon-eval-hillclimb and see what results the hillclimb supplied?
+how does that pipeline hold up
+
+---
+
+is there any way we could find like a dataset online?
+
+---
+
+or, if there is a website for models, or for manufactuers, where we can basically collect a series of garments, in different sizings, and a list of humans, (who, if are models presumably have like photos of themselves in clothing that is sized) so we can make our eval like better
+
+---
+
+for 3, the only people i can collect is like, me, my friend, and my parents prob for now. i want to go as far as we can without that first, and then after the app is built we will create a golden eval pannel.
+
+---
+
+go /poteto-mode and then upgrade the eval please
+
+---
+
+can u push the pr
+
+---
+
+can we start building the app now?
+1. ios + android
+2. https://www.eleken.co/blog-posts/mobile-app-onboarding-best-practices#:~:text=*%20Use%20empty%20state%20design%20to%20guide,from%20signup%20to%20that%20first%20meaningful%20outcome. follow this. and https://scandiweb.com/blog/user-onboarding-best-practices/#:~:text=Onboarding%20is%20where%20you%20fix%20it%2C%20and,step%20is%20a%20place%20to%20lose%20people. blogs for good onboarding flows
+3. we should just be primarily focused on building a clean, minimalistic (think ssense style type vibe).
+main functions of the app:
+a. drop-based, fashion app that curates weekly full fashion fits for users. helps them purchase / buy like clothes. for now, the app can just be the fully implemented onboarding flow, and then a place where u can manage the photos u uploaded, and then see like ur curated fits. 
+
+i havent settled on the main monetization loop, but the main thing is that we are going to help our users try on fits.
+
+---
+
+use a typed language
+(no js)
+also go poteto-mode
+
+---
+
+can u run it on iossimulator for me to try out?
+
+---
+
+u can run it on atlas (use rex)
