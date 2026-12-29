@@ -95,7 +95,7 @@ test('Stage-1 Twin prompt and Stage-2 try-on prompt enforce face lock, crop line
   assert.match(refinePrompt, /leaner waist, longer legs/);
 });
 
-test('vision body analyzer falls back cleanly to lean estimates when no API keys exist', async () => {
+test('vision body analyzer falls back cleanly to neutral estimates when no API keys exist', async () => {
   const res = await analyzeUserBodyAndIdentity({
     facePhotoDataUrl: TINY_PNG,
     bodyPhotoDataUrl: TINY_PNG,
@@ -104,7 +104,7 @@ test('vision body analyzer falls back cleanly to lean estimates when no API keys
     savedSecrets: {}
   });
   assert.equal(res.source, 'fallback');
-  assert.equal(res.inferredBuild, 'lean');
+  assert.equal(res.inferredBuild, 'average');
   assert.ok(res.measurements.waistCm > 60);
 });
 

@@ -592,17 +592,18 @@ export function compileTryOnPrompt({
 
   return [
     hasCanonicalTwin
-      ? `Generate a single hyper-realistic 2:3 full-body fashion photograph of the EXACT person shown in the Canonical Studio Twin and Close-Up Face reference images. STRICTLY preserve their exact ethnicity, facial structure, eyes, nose, mouth, hairstyle, glasses (if worn), skin tone, and lean body proportions — DO NOT alter their identity or make them look stockier/heavier. COMPLETELY REPLACE their neutral base studio clothing with the complete configured outfit below.`
+      ? `Generate a single hyper-realistic 2:3 full-body fashion photograph of the EXACT person shown in the Canonical Studio Twin and Close-Up Face reference images. STRICTLY preserve their exact ethnicity, facial structure, eyes, nose, mouth, hairstyle, glasses (if worn), skin tone, and real body proportions — DO NOT alter their identity or distort their true build. COMPLETELY REPLACE their neutral base studio clothing with the complete configured outfit below.`
       : hasUserPhoto
-        ? `Generate a single hyper-realistic 2:3 full-body fashion photograph of the EXACT person in the reference image(s). STRICTLY preserve their exact ethnicity, facial features, hairstyle, skin tone, and lean body build — DO NOT substitute a generic model face. COMPLETELY REPLACE all original clothing (remove any hats, phones, gym shorts, or background clutter) and dress them head-to-toe in the configured outfit below.`
+        ? `Generate a single hyper-realistic 2:3 full-body fashion photograph of the EXACT person in the reference image(s). STRICTLY preserve their exact ethnicity, facial features, hairstyle, skin tone, and real body build — DO NOT substitute a generic model face or distort their body. COMPLETELY REPLACE all original clothing (remove any hats, phones, gym shorts, or background clutter) and dress them head-to-toe in the configured outfit below.`
         : `Generate a single hyper-realistic 2:3 full-body editorial fashion photograph of a ${heightFt}'${heightIn}" (${p.heightCm}cm, ${p.weightKg}kg, ${p.build} build) person wearing the complete configured outfit below.`,
     ``,
     ...(hasFaceCloseUp || visionProfile?.identitySummary
       ? [
           `NON-NEGOTIABLE IDENTITY & PHYSIQUE LOCK:`,
           ...(visionProfile?.identitySummary ? [`- Face/Hair: ${visionProfile.identitySummary}`] : []),
-          ...(visionProfile?.physiqueSummary ? [`- Real Build/Leanness: ${visionProfile.physiqueSummary}`] : []),
-          `- Match the user's face 1-to-1 to the reference photo(s). Natural 7.5-8 head-to-body ratio with proportional legs.`,
+          ...(visionProfile?.physiqueSummary ? [`- Real Observed Build: ${visionProfile.physiqueSummary}`] : []),
+          ...(visionProfile?.proportionNotes ? [`- Observed Proportions: ${visionProfile.proportionNotes}`] : []),
+          `- Match the user's face and true body proportions 1-to-1 from the reference photo(s) without distorting, elongating, slimming, or bulking up their body.`,
           ``
         ]
       : []),

@@ -23,20 +23,24 @@ export function compileCanonicalTwinPrompt(profile, visionAnalysis = null) {
     : `Strictly preserve the exact ethnicity, facial structure, eyes, nose, mouth, jawline, hair, glasses (if worn in Image 1), and skin tone from Image 1.`;
 
   const physiqueLine = visionAnalysis?.physiqueSummary
-    ? `EXACT INFERRED PHYSIQUE & LEANNESS: ${visionAnalysis.physiqueSummary}`
-    : `Strictly preserve their exact lean proportions matching ${h}cm (${ft}'${inch}") and ${w}kg — NEVER add extra weight, thickness, or stockiness to the waist, chest, or thighs.`;
+    ? `EXACT INFERRED PHYSIQUE: ${visionAnalysis.physiqueSummary}`
+    : `Strictly preserve their real body build and proportions matching ${h}cm (${ft}'${inch}") and ${w}kg directly from Image 2.`;
+
+  const proportionLine = visionAnalysis?.proportionNotes
+    ? `OBSERVED PROPORTIONS: ${visionAnalysis.proportionNotes}`
+    : `Preserve their real-world natural head-to-body and torso-to-leg proportions for a ${h}cm, ${w}kg person.`;
 
   return [
-    `Create a tall, full-body head-to-toe editorial studio reference photograph of this EXACT person to serve as their clean virtual try-on avatar.`,
+    `Create a full-body head-to-toe editorial studio reference photograph of this EXACT person to serve as their clean virtual try-on avatar.`,
     ``,
     `REFERENCE ROLES:`,
     `- [IMAGE 1 · FACE & HEAD IDENTITY]: ${identityLine} Remove any hat/cap or phone if present in Image 2.`,
     `- [IMAGE 2 · REAL BODY PHYSIQUE]: ${physiqueLine}`,
     ``,
-    `CRITICAL PROPORTIONS & LEANNESS ACCURACY:`,
-    `- Natural tall human proportions: head is roughly 1/7.5 to 1/8 of total standing height, with natural proportional legs (do NOT vertically compress the legs or widen the torso/waist).`,
-    `- Keep the torso, waist, arms, and legs authentically as lean as shown in Image 2 — avoid bulky/stocky distortion.`,
-    `- Full head-to-toe 2:3 vertical framing with breathing room above head and below sneakers, shot from waist-level on an 85mm full-frame lens (zero wide-angle lens distortion).`,
+    `TRUE-TO-LIFE PROPORTIONS (NO IDEALIZATION OR DISTORTION):`,
+    `- ${proportionLine}`,
+    `- Match their actual body build, waist/chest width, and limb proportions faithfully from Image 2 — do NOT artificially elongate, slim down, or bulk up their real body.`,
+    `- Full head-to-toe 2:3 vertical framing with breathing room above head and below sneakers, shot from waist-level on an 85mm full-frame lens so perspective never squashes or stretches the legs.`,
     ``,
     `CLEAN STUDIO POSE & BASE ATTIRE:`,
     `- Relaxed, natural upright standing stance facing camera, shoulders relaxed, arms hanging naturally at sides with empty hands (NO phone, NO mirror, NO cap).`,
@@ -54,7 +58,7 @@ export function compileTwinRefinePrompt(profile, refineNote) {
     `STRICT RULES:`,
     `- Keep the EXACT same face, ethnicity, hairstyle, glasses, and skin tone from [IMAGE 2 · CLEAR FACE REF] and [IMAGE 1].`,
     `- Preserve the exact same clean light-gray studio backdrop, lighting, neutral white fitted tee, dark slim trousers, and white sneakers.`,
-    `- Adjust the body build/proportions accurately for a ${h}cm, ${w}kg person according to the user's refinement ("${refineNote}"), maintaining natural 7.5-8 head-to-body proportions and authentic DSLR realism.`
+    `- Adjust the body build/proportions accurately for a ${h}cm, ${w}kg person according to the user's refinement ("${refineNote}"), maintaining realistic natural proportions and authentic DSLR realism.`
   ].join('\n');
 }
 

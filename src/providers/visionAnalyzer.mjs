@@ -135,7 +135,7 @@ export async function analyzeUserBodyAndIdentity({
   savedSecrets = {}
 }) {
   const images = [facePhotoDataUrl, bodyPhotoDataUrl].filter(Boolean);
-  const fallbackEst = estimateBodyMeasurements({ heightCm, weightKg, build: 'lean' });
+  const fallbackEst = estimateBodyMeasurements({ heightCm, weightKg, build: 'average' });
 
   const systemPrompt =
     'You are an expert fashion tailor and human anatomy vision analyst. Return ONLY strict valid JSON with no markdown or commentary.';
@@ -145,14 +145,14 @@ export async function analyzeUserBodyAndIdentity({
     images.length >= 2
       ? `Image 1 is their face reference; Image 2 is their body reference.`
       : `This photo is their reference image.`,
-    `Be visually accurate and NEVER exaggerate bulk or weight — if they have a lean waist, visible V-taper, slim arms, or low body fat, describe that precisely so downstream image generation does NOT make them look stocky or wider than they are.`,
+    `Be strictly faithful and objective to their REAL body in the photos — do NOT idealize, slim down, elongate, or bulk up their build. Describe their true body-fat level, shoulder-to-waist ratio, limb proportions, and natural head-to-body scale for their ${heightCm}cm height.`,
     `Return ONLY a JSON object matching this exact schema:`,
     `{`,
     `  "identitySummary": "concise 1-sentence facial/hair/ethnicity/glasses/skin-tone description for 1-to-1 identity lock",`,
-    `  "physiqueSummary": "concise 1-2 sentence accurate body build, body-fat leanness, shoulder-to-waist V-taper, arm/torso/leg slenderness description",`,
-    `  "shortBadge": "3-5 word consumer badge like 'Lean athletic V-taper'",`,
+    `  "physiqueSummary": "concise 1-2 sentence objective description of their real body build, leanness/fullness, shoulder-to-waist shape, and limb proportions",`,
+    `  "proportionNotes": "concise note on their real observed head-to-shoulder scale and torso-to-leg balance (or estimated proportionally from height if legs are not visible)",`,
+    `  "shortBadge": "3-5 word consumer badge accurately describing their observed build",`,
     `  "inferredBuild": "lean" | "athletic" | "average" | "broad" | "curvy",`,
-    `  "leannessLevel": "very-lean" | "lean" | "average" | "muscular-broad",`,
     `  "legsVisible": true | false,`,
     `  "photoTip": "optional short friendly tip if legs are cropped or lighting is dim, else empty string",`,
     `  "measurements": {`,
@@ -172,11 +172,11 @@ export async function analyzeUserBodyAndIdentity({
       source: 'vlm',
       identitySummary: String(parsed.identitySummary || '').trim(),
       physiqueSummary: String(parsed.physiqueSummary || '').trim(),
-      shortBadge: String(parsed.shortBadge || 'Lean athletic build').trim(),
+      proportionNotes: String(parsed.proportionNotes || '').trim(),
+      shortBadge: String(parsed.shortBadge || 'Proportions inferred').trim(),
       inferredBuild: ['lean', 'athletic', 'average', 'broad', 'curvy'].includes(parsed.inferredBuild)
         ? parsed.inferredBuild
-        : 'lean',
-      leannessLevel: parsed.leannessLevel || 'lean',
+        : 'average',
       legsVisible: Boolean(parsed.legsVisible),
       photoTip: String(parsed.photoTip || '').trim(),
       measurements: {
@@ -189,15 +189,14 @@ export async function analyzeUserBodyAndIdentity({
       analyzedAt: new Date().toISOString()
     };
   } catch (err) {
-    // Graceful non-blocking fallback if no key yet or transient VLM hiccup
     return {
       source: 'fallback',
       error: err.message === 'NO_VLM_KEY' ? null : err.message,
       identitySummary: '',
-      physiqueSummary: `Lean, well-proportioned ${heightCm}cm, ${weightKg}kg physique with natural V-taper and proportional legs (not stocky or bulky).`,
+      physiqueSummary: `Natural ${heightCm}cm, ${weightKg}kg physique matching the user's reference photo without artificial slimming or bulking.`,
+      proportionNotes: `Natural real-world proportions consistent with a ${heightCm}cm, ${weightKg}kg frame.`,
       shortBadge: 'Auto-estimated proportions',
-      inferredBuild: 'lean',
-      leannessLevel: 'lean',
+      inferredBuild: 'average',
       legsVisible: false,
       photoTip: '',
       measurements: {
