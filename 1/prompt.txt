@@ -1,0 +1,34 @@
+is pstack plugin enabled?
+
+---
+
+is there a poteto mode skill that u can see
+
+---
+
+Currently, for how we do the realistic trial generation, we first use we first try to generate like this 3D, sort of like mesh map, and then we use that to do like the final generation stage. What do you think about this sort of linear pipeline? Like, are there better ways to do like realistic try-ons for fashion and like what downsides do we have in our current approach?
+
+---
+
+can u check feat/tryon-eval-hillclimb and see what results the hillclimb supplied?
+how does that pipeline hold up
+
+---
+
+is there any way we could find like a dataset online?
+
+---
+
+or, if there is a website for models, or for manufactuers, where we can basically collect a series of garments, in different sizings, and a list of humans, (who, if are models presumably have like photos of themselves in clothing that is sized) so we can make our eval like better
+
+---
+
+for 3, the only people i can collect is like, me, my friend, and my parents prob for now. i want to go as far as we can without that first, and then after the app is built we will create a golden eval pannel.
+
+---
+
+go /poteto-mode and then upgrade the eval please
+
+---
+
+can u push the pr

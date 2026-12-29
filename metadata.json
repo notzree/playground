@@ -3,7 +3,7 @@
   "checkpoint_id": "01MB1JZT2M4YCNW5N0E8QF8BQZ",
   "strategy": "manual-commit",
   "branch": "feat/tryon-eval-hillclimb",
-  "checkpoints_count": 1,
+  "checkpoints_count": 8,
   "files_touched": [
     "scripts/eval.mjs",
     "src/eval/benchmarkSuite.mjs",
@@ -18,24 +18,30 @@
       "transcript": "/0/full.jsonl",
       "content_hash": "/0/content_hash.txt",
       "prompt": ""
+    },
+    {
+      "metadata": "/1/metadata.json",
+      "transcript": "/1/full.jsonl",
+      "content_hash": "/1/content_hash.txt",
+      "prompt": "/1/prompt.txt"
     }
   ],
   "token_usage": {
-    "input_tokens": 60405,
+    "input_tokens": 574529,
     "cache_creation_tokens": 0,
-    "cache_read_tokens": 111323,
-    "output_tokens": 5826,
-    "api_call_count": 4
+    "cache_read_tokens": 6176334,
+    "output_tokens": 75160,
+    "api_call_count": 54
   },
   "redaction": {
-    "replacements": 0,
+    "replacements": 38,
     "layers": {
       "betterleaks": 0,
       "connection_string": 0,
       "credential_key": 0,
       "credential_value": 0,
       "credentialed_uri": 0,
-      "entropy": 0,
+      "entropy": 38,
       "key_context": 0,
       "provider_token": 0,
       "shell_stdin": 0
