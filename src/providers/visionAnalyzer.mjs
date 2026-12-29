@@ -372,6 +372,107 @@ export async function analyzeOwnedFitAnchor({ photoDataUrl, profile, savedSecret
   };
 }
 
+/**
+ * 4. AUTO-CRITIQUE DRAFT STUDIO TWIN AGAINST FACE REF (IMAGE 1) AND BODY REF (IMAGE 2)
+ * Produces a single surgical refineInstruction when material face, physique, proportion, or studio defects exist.
+ */
+export async function critiqueStudioTwinDraft({
+  facePhotoDataUrl,
+  bodyPhotoDataUrl,
+  draftTwinDataUrl,
+  profile = {},
+  savedSecrets = {}
+}) {
+  if (!facePhotoDataUrl || !bodyPhotoDataUrl || !draftTwinDataUrl) {
+    return {
+      source: 'fallback',
+      needsRefine: false,
+      refineInstruction: '',
+      defects: []
+    };
+  }
+
+  const h = profile?.heightCm || 178;
+  const w = profile?.weightKg || 74;
+
+  const systemPrompt =
+    'You are a strict digital-twin quality auditor for a photorealistic virtual try-on studio. Return ONLY strict valid JSON with no markdown or commentary.';
+
+  const prompt = [
+    `Audit [IMAGE 3 · DRAFT STUDIO TWIN] against the real user's reference photos (${h}cm, ${w}kg):`,
+    `- [IMAGE 1 · CLEAR FACE REF]: exact facial structure, natural skin texture (no airbrushing/softening), exact glasses frame shape/color/thickness (if worn), and exact hairstyle.`,
+    `- [IMAGE 2 · REAL BODY PHYSIQUE REF]: exact shoulder breadth, chest/pectoral fullness, upper-arm musculature, waist taper, and leg proportions.`,
+    `- [IMAGE 3 · DRAFT STUDIO TWIN]: candidate full-body studio avatar wearing matte white tee, dark charcoal trousers, white sneakers on a clean light-gray studio backdrop.`,
+    `Be strictly objective. Flag specifically if Image 3 rendered the torso leaner, narrower-shouldered, or less muscular than Image 2, or softened facial skin texture / drifted glasses geometry vs Image 1, or has framing/prop artifacts (phone, cap, cropped head/feet).`,
+    `Score each dimension 0..5 (5 = near-identical photorealistic fidelity, 4 = minor nitpick, <=3.5 = noticeable discrepancy).`,
+    `Write ONE concrete, surgical refineInstruction (max 220 chars) addressing ONLY the largest real visual discrepancies against Image 1 and Image 2 (or empty string if all dimensions are strong).`,
+    `Return ONLY JSON matching this schema:`,
+    `{`,
+    `  "faceScore": number,`,
+    `  "physiqueScore": number,`,
+    `  "proportionScore": number,`,
+    `  "cleanlinessScore": number,`,
+    `  "defects": ["short concrete defect 1", "short concrete defect 2"],`,
+    `  "refineInstruction": "concise surgical edit instruction <= 220 chars, or empty string"`,
+    `}`
+  ].join('\n');
+
+  try {
+    const parsed = await callVisionJson({
+      imageDataUrls: [facePhotoDataUrl, bodyPhotoDataUrl, draftTwinDataUrl],
+      systemPrompt,
+      prompt,
+      savedSecrets
+    });
+
+    const faceScore = clampScore(parsed.faceScore, 5);
+    const physiqueScore = clampScore(parsed.physiqueScore, 5);
+    const proportionScore = clampScore(parsed.proportionScore, 5);
+    const cleanlinessScore = clampScore(parsed.cleanlinessScore, 5);
+    const defects = Array.isArray(parsed.defects)
+      ? parsed.defects
+          .map((d) => String(d || '').trim())
+          .filter(Boolean)
+          .slice(0, 5)
+      : [];
+    const refineInstruction = String(parsed.refineInstruction || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 220)
+      .trim();
+
+    const needsRefine =
+      Boolean(refineInstruction) &&
+      (faceScore < 3.0 || physiqueScore < 3.0 || proportionScore < 3.0 || cleanlinessScore < 3.0);
+
+    return {
+      source: 'vlm',
+      faceScore,
+      physiqueScore,
+      proportionScore,
+      cleanlinessScore,
+      defects,
+      refineInstruction,
+      needsRefine,
+      critiquedAt: new Date().toISOString()
+    };
+  } catch (err) {
+    return {
+      source: 'fallback',
+      error: err.message === 'NO_VLM_KEY' ? null : err.message,
+      needsRefine: false,
+      refineInstruction: '',
+      defects: []
+    };
+  }
+}
+
+function clampScore(v, fallback) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.round(Math.max(0, Math.min(5, n)) * 10) / 10;
+}
+
 function clampNum(v, fallback, min, max) {
   const n = Number(v);
   if (!Number.isFinite(n) || n <= 0) return fallback;
