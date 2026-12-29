@@ -3,6 +3,7 @@
 import { compileTryOnPrompt } from '../sizingEngine.mjs';
 import { renderDemoTryOnSvg } from './demoRenderer.mjs';
 import { generateWithGemini, generateWithFal, generateWithOpenAI } from './liveProviders.mjs';
+import { critiqueTryOnRender, compileTryOnRepairPrompt } from './tryOnCritic.mjs';
 
 export const PROVIDER_CATALOG = [
   {
@@ -21,8 +22,8 @@ export const PROVIDER_CATALOG = [
     requiresKey: true,
     envVar: 'FAL_KEY',
     models: [
-      { id: 'fal-ai/nano-banana-pro/edit', label: 'Nano Banana Pro Edit (Recommended · Best Face Lock · 14 refs)' },
-      { id: 'bytedance/seedream/v5.5/edit', label: 'Seedream 5.5 Edit (Elite Fashion Swaps · 14 refs)' },
+      { id: 'bytedance/seedream/v5.5/edit', label: 'Seedream 5.5 Edit (Recommended · Best Value & Fashion Swaps · 14 refs)' },
+      { id: 'fal-ai/nano-banana-pro/edit', label: 'Nano Banana Pro Edit (Best Face Lock · 14 refs)' },
       { id: 'fal-ai/kling/v1-5/kolors-virtual-try-on', label: 'Kling Kolors v1.5 VTON (Pixel-Exact Face + 1 Garment)' },
       { id: 'fal-ai/fashn/tryon/v1.6', label: 'FASHN v1.6 VTON (Strict Garment Fidelity + 1 Garment)' },
       { id: 'fal-ai/flux-2/edit', label: 'FLUX.2 Edit (Photoreal Multi-Ref)' },
@@ -215,6 +216,7 @@ export async function runTryOnGeneration({
   scenePreset,
   poseStyle = 'editorial',
   visionProfile = null,
+  bodyLandmarks = null,
   canonicalTwinDataUrl = null,
   facePhotoDataUrl = null,
   bodyPhotoDataUrl = null,
@@ -229,7 +231,8 @@ export async function runTryOnGeneration({
   provider = 'demo',
   model,
   savedSecrets = {},
-  sizeBadge
+  sizeBadge,
+  autoRepair = true
 }) {
   const startedAt = Date.now();
   const effectiveBody = bodyPhotoDataUrl || userPhotoDataUrl;
@@ -253,6 +256,7 @@ export async function runTryOnGeneration({
     scenePreset,
     poseStyle,
     visionProfile,
+    bodyLandmarks,
     referenceManifest,
     hasUserPhoto: Boolean(canonicalTwinDataUrl || facePhotoDataUrl || effectiveBody),
     hasCanonicalTwin: Boolean(canonicalTwinDataUrl),
@@ -263,6 +267,8 @@ export async function runTryOnGeneration({
   const keys = resolveApiKeys(savedSecrets);
   let result;
   let fallbackReason = null;
+  let repairPasses = 0;
+  let critiqueReport = null;
 
   if (provider === 'gemini') {
     if (!keys.gemini) {
@@ -300,6 +306,80 @@ export async function runTryOnGeneration({
     }
   }
 
+  const isMultiRefFalEdit =
+    provider === 'fal' &&
+    Boolean(keys.fal) &&
+    Boolean(result?.imageDataUrl) &&
+    (String(result?.model || '').includes('seedream') || String(result?.model || '').includes('nano-banana'));
+
+  if (autoRepair && isMultiRefFalEdit && Boolean(facePhotoDataUrl)) {
+    const twinOrBodyDataUrl = isRasterDataUrl(canonicalTwinDataUrl)
+      ? canonicalTwinDataUrl
+      : isRasterDataUrl(effectiveBody)
+        ? effectiveBody
+        : null;
+
+    try {
+      critiqueReport = await critiqueTryOnRender({
+        facePhotoDataUrl,
+        twinOrBodyDataUrl,
+        draftTryOnDataUrl: result.imageDataUrl,
+        outfitReport,
+        savedSecrets
+      });
+
+      if (critiqueReport?.needsRepair && critiqueReport.repairInstruction) {
+        const repairManifest = [
+          {
+            role: 'DRAFT_TRYON',
+            label: 'Draft Try-On',
+            dataUrl: result.imageDataUrl,
+            description: 'Draft try-on photograph to surgically repair.'
+          },
+          {
+            role: 'USER_FACE_CLOSEUP',
+            label: 'Face Lock',
+            dataUrl: facePhotoDataUrl,
+            description: 'Exact user facial identity and authentic skin texture reference.'
+          },
+          ...(twinOrBodyDataUrl
+            ? [
+                {
+                  role: 'CANONICAL_TWIN',
+                  label: 'Studio Twin',
+                  dataUrl: twinOrBodyDataUrl,
+                  description: 'Canonical studio twin / body proportion reference.'
+                }
+              ]
+            : [])
+        ];
+
+        const repairPrompt = compileTryOnRepairPrompt({
+          repairInstruction: critiqueReport.repairInstruction,
+          outfitReport,
+          hasTwinRef: Boolean(twinOrBodyDataUrl)
+        });
+
+        const repaired = await generateWithFal({
+          prompt: repairPrompt,
+          referenceManifest: repairManifest,
+          model: result.model,
+          apiKey: keys.fal
+        });
+
+        if (repaired?.imageDataUrl) {
+          result = {
+            ...result,
+            imageDataUrl: repaired.imageDataUrl
+          };
+          repairPasses = 1;
+        }
+      }
+    } catch {
+      repairPasses = 0;
+    }
+  }
+
   if (!result) {
     const imageDataUrl = renderDemoTryOnSvg({
       pack,
@@ -321,6 +401,8 @@ export async function runTryOnGeneration({
     requestedProvider: provider,
     fallbackReason,
     prompt,
+    repairPasses,
+    critiqueReport,
     referenceSummary: referenceManifest.map((r, i) => ({
       index: i + 1,
       role: r.role,

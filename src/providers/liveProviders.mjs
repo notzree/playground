@@ -165,7 +165,7 @@ export async function generateWithFal({
     throw new Error('Missing FAL_KEY. Add it in Twin & AI Settings or .env to use fal.ai.');
   }
 
-  let resolvedModel = model || 'fal-ai/nano-banana-pro/edit';
+  let resolvedModel = model || 'bytedance/seedream/v5.5/edit';
   let body;
   let refsUsed = 0;
 

@@ -159,9 +159,10 @@ export function evaluateGarmentFit(garmentOrId, size, rawProfile, measurementOve
     // Natural waist/belt line sits right around torsoLengthCm from shoulder apex
     const hemDeltaFromWaistCm = round1(spec.lengthCm - profile.torsoLengthCm);
     const isCropped = spec.lengthCm < 95 && hemDeltaFromWaistCm <= -1.5;
+    const isElongated = spec.lengthCm >= 95 || hemDeltaFromWaistCm >= 8;
     const target = getTargetUpperChestEase(garment.intendedCut, profile.fitPreference);
 
-    const { verdict, verdictTone, fitScore, scaleMeter } = scoreUpperFit(chestEaseCm, target, garment.slot);
+    const { verdict, verdictTone, fitScore, scaleMeter } = scoreUpperFit(chestEaseCm, target, garment.slot, isElongated);
 
     const shoulderDesc =
       shoulderDropPerSideCm < -1.2
@@ -170,15 +171,17 @@ export function evaluateGarmentFit(garmentOrId, size, rawProfile, measurementOve
           ? 'sits cleanly on natural shoulder bone'
           : shoulderDropPerSideCm <= 3.5
             ? `soft ${shoulderDropPerSideCm}cm drop shoulder`
-            : `heavy ${shoulderDropPerSideCm}cm boxy shoulder drop`;
+            : isElongated
+              ? `heavy ${shoulderDropPerSideCm}cm oversized shoulder drop`
+              : `heavy ${shoulderDropPerSideCm}cm boxy shoulder drop`;
 
     const hemDesc =
       spec.lengthCm >= 95
         ? `longline coat hitting ${spec.lengthCm > profile.heightCm * 0.65 ? 'below knee' : 'at knee'}`
         : hemDeltaFromWaistCm <= -4
-          ? `HIGH CROP — terminates ${Math.abs(hemDeltaFromWaistCm)}cm ABOVE belt/waistband, clearly exposing trouser waistband`
+          ? `HIGH CROP — terminates ${Math.abs(hemDeltaFromWaistCm)}cm ABOVE belt/waistband, clearly exposing the full trouser waistband and belt below the crisp boxy hem`
           : hemDeltaFromWaistCm <= -1.5
-            ? `CROPPED — sits ${Math.abs(hemDeltaFromWaistCm)}cm above hip/belt line, showing top of trouser waistband`
+            ? `CROPPED — sits ${Math.abs(hemDeltaFromWaistCm)}cm above hip/belt line, exposing the top of the trouser waistband and belt cleanly`
             : hemDeltaFromWaistCm <= 3.5
               ? `hits cleanly at belt/hip line (+${Math.max(0, hemDeltaFromWaistCm)}cm)`
               : hemDeltaFromWaistCm <= 9.5
@@ -392,7 +395,7 @@ export function computeAnchorCalibrations(outfitReport, ownedAnchors = []) {
   return calibrations;
 }
 
-function scoreUpperFit(chestEaseCm, target, slot) {
+function scoreUpperFit(chestEaseCm, target, slot, isElongated = false) {
   const tightFloor = slot === 'outerwear' ? 6 : 2;
   if (chestEaseCm < tightFloor) {
     return { verdict: 'Too Tight', verdictTone: 'danger', fitScore: 38, scaleMeter: 12 };
@@ -412,7 +415,7 @@ function scoreUpperFit(chestEaseCm, target, slot) {
     };
   }
   if (chestEaseCm <= target.max + 10) {
-    return { verdict: 'Boxy Oversized', verdictTone: 'relaxed', fitScore: 79, scaleMeter: 78 };
+    return { verdict: isElongated ? 'Elongated Oversized' : 'Boxy Oversized', verdictTone: 'relaxed', fitScore: 79, scaleMeter: 78 };
   }
   return { verdict: 'Too Baggy / Drowning', verdictTone: 'warn', fitScore: 52, scaleMeter: 93 };
 }
@@ -537,6 +540,37 @@ export function evaluateOutfit(
   return baseReport;
 }
 
+const DEFAULT_BODY_LANDMARKS = {
+  collarNeckPct: 14.5,
+  shoulderApexPct: 17.5,
+  naturalWaistPct: 38.0,
+  beltHipLinePct: 48.0,
+  crotchInseamPct: 52.0,
+  kneePct: 73.0,
+  anklePct: 95.0
+};
+
+const EXCLUDED_SLOT_LABELS = {
+  outerwear: 'outerwear/jacket/coat layer',
+  top: 'extra shirt/top layer',
+  bottom: 'extra bottom layer',
+  footwear: 'unconfigured footwear',
+  accessory: 'bags, scarves, hats, or accessories'
+};
+
+function resolveBodyLandmarks(bodyLandmarks) {
+  const resolved = { ...DEFAULT_BODY_LANDMARKS };
+  if (bodyLandmarks && typeof bodyLandmarks === 'object') {
+    for (const key of Object.keys(DEFAULT_BODY_LANDMARKS)) {
+      const value = Number(bodyLandmarks[key]);
+      if (Number.isFinite(value) && value > 0 && value < 100) {
+        resolved[key] = round1(value);
+      }
+    }
+  }
+  return resolved;
+}
+
 /**
  * Compile a richly grounded multimodal prompt referencing:
  * - User identity photo
@@ -550,6 +584,7 @@ export function compileTryOnPrompt({
   scenePreset,
   poseStyle = 'editorial',
   visionProfile = null,
+  bodyLandmarks = null,
   referenceManifest = [],
   hasUserPhoto = false,
   hasCanonicalTwin = false,
@@ -557,6 +592,7 @@ export function compileTryOnPrompt({
   hasBlueprint3D = false
 }) {
   const p = outfitReport.profileSummary;
+  const lm = resolveBodyLandmarks(bodyLandmarks);
   const heightFt = Math.floor(p.heightCm / 30.48);
   const heightIn = Math.round((p.heightCm / 2.54) % 12);
 
@@ -566,23 +602,75 @@ export function compileTryOnPrompt({
 
   const garmentLines = Object.entries(outfitReport.slots).map(([slot, r]) => {
     const g = r.garment;
+    const swatchNote = g.swatch ? ` (exact color tone ${g.swatch})` : '';
     const modelStatNote = g.modelStats?.heightCm || g.modelStats?.wearingSize
       ? ` (On-model ref: model ${g.modelStats.heightCm ? `${g.modelStats.heightCm}cm` : ''}${g.modelStats.weightKg ? `/${g.modelStats.weightKg}kg` : ''} wearing ${g.modelStats.wearingSize || 'sample'})`
       : '';
-    return `- ${slot.toUpperCase()}: ${g.brand} "${g.name}" in ${g.color} — ${r.visualSummary}${modelStatNote}`;
+    return `- ${slot.toUpperCase()}: ${g.brand} "${g.name}" in ${g.color}${swatchNote} — ${r.visualSummary}${modelStatNote}`;
   });
 
   const calibrationLines = (outfitReport.calibrations || []).map((c) =>
     `- ${c.targetSlot.toUpperCase()} vs. User's Owned "${c.anchorLabel}": ${c.summary}${c.anchorFitNote ? ` (User note on owned piece: "${c.anchorFitNote}")` : ''}`
   );
 
-  const cropEnforcement = [];
+  const geometryLocks = [];
   for (const [slot, r] of Object.entries(outfitReport.slots || {})) {
     if (r.isCropped) {
-      cropEnforcement.push(
-        `CRITICAL CROP ENFORCEMENT (${slot.toUpperCase()}): The ${r.garment.name} is ${r.deltas.garmentLengthCm}cm long (${Math.abs(r.deltas.hemDeltaFromWaistCm)}cm ABOVE the user's natural waist/belt line). DO NOT lengthen it to standard shirt length — the hem must sit cleanly above/at the trouser waistband so the belt/waistline stays visibly exposed.`
+      const hemPct = round1(
+        clamp(
+          lm.collarNeckPct + (r.deltas.garmentLengthCm / p.heightCm) * 100,
+          28,
+          Math.max(30, lm.beltHipLinePct - 0.5)
+        )
+      );
+      geometryLocks.push(
+        `CRITICAL CROP ENFORCEMENT (${slot.toUpperCase()}): The ${r.garment.name} is a ${r.deltas.garmentLengthCm}cm menswear boxy crop (${Math.abs(r.deltas.hemDeltaFromWaistCm)}cm shorter than a standard tee). DO NOT lengthen it over the hips — its crisp horizontal hem MUST stop cleanly at the top edge of the trouser waistband/belt so the entire belt, waistband, and top button remain completely uncovered and visible.`,
+        `CRITICAL CROP & BASE-TWIN HEM OVERRIDE (${slot.toUpperCase()}): Image 1's base studio shirt is TOO LONG and hangs down over the hips — DO NOT inherit its hem length. Lift and shorten the ${r.garment.name} hem upward to ~${hemPct}% from crown (above the ${lm.beltHipLinePct}% hip/belt line) so its crisp boxy horizontal hem stops cleanly right at the upper edge of the trouser waistband and belt, leaving the full belt buckle, waistband, and trouser front fly unmistakably uncovered and visible.`
       );
     }
+    if (
+      (slot === 'top' || slot === 'outerwear') &&
+      (r.deltas?.chestEaseCm >= 26 || r.deltas?.shoulderDropPerSideCm >= 4.0)
+    ) {
+      const isElongated = (r.deltas?.hemDeltaFromWaistCm ?? 0) >= 8 || (r.deltas?.garmentLengthCm ?? 0) >= 95;
+      if (isElongated) {
+        const hemPct = round1(
+          clamp(
+            lm.collarNeckPct + (r.deltas.garmentLengthCm / p.heightCm) * 100,
+            Math.min(88, lm.beltHipLinePct + 4),
+            Math.max(lm.beltHipLinePct + 6, lm.anklePct - 5)
+          )
+        );
+        const lengthZone = hemPct >= lm.kneePct - 2 ? 'knee-length' : 'mid-thigh/knee';
+        const sleeveNote = (r.deltas?.sleeveCm ?? 60) >= 45
+          ? 'full-length roomy sleeves with natural wrist stack'
+          : 'full-length roomy sleeves';
+        geometryLocks.push(
+          `ELONGATED OVERSIZED LENGTH & VOLUME LOCK (${slot.toUpperCase()} — Size ${r.selectedSize}): The ${r.garment.name} is an elongated ${r.deltas.garmentLengthCm}cm oversized piece — DO NOT shorten or crop the hem. Let the hem fall +${r.deltas.hemDeltaFromWaistCm}cm below the waist/belt line, reaching ${lengthZone} at ~${hemPct}% from crown, with generous wide oversized chest drape (+${r.deltas.chestEaseCm}cm ease standing off the torso), dropped shoulder seams (+${r.deltas.shoulderDropPerSideCm}cm/side overhanging the upper arm), ${sleeveNote}, and zero tailored waist tapering.`
+        );
+      } else {
+        const sleeveNote = (r.deltas?.sleeveCm ?? 60) >= 45
+          ? 'roomy sleeves with natural wrist stack'
+          : 'roomy wide sleeves dropping toward the elbow';
+        geometryLocks.push(
+          `OVERSIZED VOLUME & SHOULDER-DROP LOCK (${slot.toUpperCase()} — Size ${r.selectedSize}): The ${r.garment.name} MUST look visibly oversized, NOT a standard regular fit — render wide boxy chest drape (+${r.deltas.chestEaseCm}cm chest ease standing off the torso), dropped shoulder seams overhanging the upper arm by ${r.deltas.shoulderDropPerSideCm}cm per side, ${sleeveNote}, and zero tailored waist tapering.`
+        );
+      }
+    }
+    if (slot === 'bottom' && r.deltas?.inseamDeltaCm >= -1.0) {
+      geometryLocks.push(
+        `TROUSER HEM & BREAK LOCK (${slot.toUpperCase()}): Render the ${r.garment.name} with uncuffed full-length hems reaching the ~${lm.anklePct}% ankle/shoe line and breaking cleanly onto the footwear (${r.deltas.inseamDeltaCm >= 0 ? `+${r.deltas.inseamDeltaCm}` : r.deltas.inseamDeltaCm}cm inseam break) — DO NOT roll, fold, or pin-roll the cuffs.`
+      );
+    }
+  }
+
+  const disabledSlots = outfitReport.disabledSlots || [];
+  if (disabledSlots.length > 0) {
+    geometryLocks.push(
+      `EXCLUDED SLOTS (DO NOT RENDER): ${disabledSlots
+        .map((s) => `DO NOT add any ${EXCLUDED_SLOT_LABELS[s] || s}`)
+        .join('; ')}.`
+    );
   }
 
   const poseDirection =
@@ -615,8 +703,8 @@ export function compileTryOnPrompt({
           ``
         ]
       : []),
-    ...cropEnforcement,
-    ...(cropEnforcement.length ? [``] : []),
+    ...geometryLocks,
+    ...(geometryLocks.length ? [``] : []),
     `SUBJECT PROPORTIONS (anchor garment length & volume to this real frame):`,
     `- Height: ${p.heightCm}cm (${heightFt}'${heightIn}"), Weight: ${p.weightKg}kg, Build: ${p.build}`,
     `- Body Measurements: Chest ${p.chestCm}cm, Shoulders ${p.shoulderCm}cm, Waist ${p.waistCm}cm, Hips ${p.hipCm}cm, Inseam ${p.inseamCm}cm, Torso-to-Waist ${p.torsoLengthCm}cm`,

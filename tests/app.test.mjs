@@ -13,6 +13,7 @@ import {
 import { getPackById, getDefaultPackConfig, SCENE_PRESETS } from '../src/catalog.mjs';
 import { compileCanonicalTwinPrompt, compileTwinRefinePrompt } from '../src/providers/twinBuilder.mjs';
 import { analyzeUserBodyAndIdentity } from '../src/providers/visionAnalyzer.mjs';
+import { runTryOnGeneration } from '../src/providers/index.mjs';
 import { createAppServer } from '../src/appServer.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -104,6 +105,109 @@ test('Stage-1 Twin prompt and Stage-2 try-on prompt enforce face lock, crop line
 
   const refinePrompt = compileTwinRefinePrompt(profile, 'leaner waist, longer legs');
   assert.match(refinePrompt, /leaner waist, longer legs/);
+});
+
+test('compileTryOnPrompt enforces base-twin crop hem override, oversized volume, uncuffed trouser break, excluded slots, and bodyLandmarks passthrough', async () => {
+  const profile = normalizeProfile({ heightCm: 178, weightKg: 74, build: 'athletic', fitPreference: 'regular' });
+
+  // 1. Cropped tee + disabled outerwear + full-length bottom
+  const streetPack = getPackById('pack-neo-utilitarian');
+  const streetItems = getDefaultPackConfig(streetPack.id);
+  const croppedReport = evaluateOutfit(
+    streetPack,
+    streetItems,
+    { top: 'S', bottom: 'L' },
+    profile,
+    { disabledSlots: ['outerwear'] }
+  );
+
+  const defaultLmPrompt = compileTryOnPrompt({
+    pack: streetPack,
+    outfitReport: croppedReport,
+    scenePreset: SCENE_PRESETS[0],
+    hasCanonicalTwin: true
+  });
+  assert.match(defaultLmPrompt, /CRITICAL CROP ENFORCEMENT/);
+  assert.match(defaultLmPrompt, /CRITICAL CROP & BASE-TWIN HEM OVERRIDE/);
+  assert.match(defaultLmPrompt, /Image 1's base studio shirt is TOO LONG/);
+  assert.match(defaultLmPrompt, /menswear boxy crop/);
+  assert.match(defaultLmPrompt, /stop cleanly at the top edge of the trouser waistband\/belt/);
+  assert.match(defaultLmPrompt, /~45\.4% from crown/);
+  assert.match(defaultLmPrompt, /above the 48% hip\/belt line/);
+  assert.match(defaultLmPrompt, /belt buckle, waistband, and trouser front fly/);
+  assert.match(defaultLmPrompt, /TROUSER HEM & BREAK LOCK/);
+  assert.match(defaultLmPrompt, /DO NOT roll, fold, or pin-roll the cuffs/);
+  assert.match(defaultLmPrompt, /EXCLUDED SLOTS \(DO NOT RENDER\): DO NOT add any outerwear\/jacket/);
+  assert.doesNotMatch(defaultLmPrompt, /OVERSIZED VOLUME & SHOULDER-DROP LOCK/);
+  assert.doesNotMatch(defaultLmPrompt, /ELONGATED OVERSIZED LENGTH & VOLUME LOCK/);
+
+  // Custom bodyLandmarks shift hem % and ankle % through runTryOnGeneration
+  const customLandmarks = {
+    collarNeckPct: 15.5,
+    shoulderApexPct: 18.0,
+    naturalWaistPct: 39.0,
+    beltHipLinePct: 49.5,
+    crotchInseamPct: 53.0,
+    kneePct: 74.0,
+    anklePct: 94.0
+  };
+  const tryOnRes = await runTryOnGeneration({
+    pack: streetPack,
+    outfitReport: croppedReport,
+    scenePreset: SCENE_PRESETS[0],
+    bodyLandmarks: customLandmarks,
+    provider: 'demo'
+  });
+  assert.match(tryOnRes.prompt, /~46\.4% from crown/);
+  assert.match(tryOnRes.prompt, /above the 49\.5% hip\/belt line/);
+  assert.match(tryOnRes.prompt, /~94% ankle\/shoe line/);
+
+  // 2. Elongated oversized XL 3L shell parka (78cm, +17.5cm below waist) triggers ELONGATED OVERSIZED LENGTH & VOLUME LOCK WITHOUT "boxy"
+  const techPack = getPackById('pack-tokyo-shell');
+  const techItems = getDefaultPackConfig(techPack.id);
+  const xlTechReport = evaluateOutfit(
+    techPack,
+    techItems,
+    { outerwear: 'XL', top: 'M', bottom: 'M' },
+    profile
+  );
+  assert.ok(xlTechReport.slots.outerwear.deltas.chestEaseCm >= 26);
+  assert.ok(xlTechReport.slots.outerwear.deltas.hemDeltaFromWaistCm >= 8);
+  const xlPrompt = compileTryOnPrompt({
+    pack: techPack,
+    outfitReport: xlTechReport,
+    scenePreset: SCENE_PRESETS[1]
+  });
+  assert.match(xlPrompt, /ELONGATED OVERSIZED LENGTH & VOLUME LOCK/);
+  assert.match(xlPrompt, /\+17\.5cm below the waist\/belt line/);
+  assert.match(xlPrompt, /mid-thigh\/knee at ~58\.3% from crown/);
+  assert.match(xlPrompt, /\+34\.1cm ease/);
+  assert.match(xlPrompt, /\+5\.8cm\/side/);
+  assert.match(xlPrompt, /full-length roomy sleeves/);
+  assert.match(xlPrompt, /zero tailored waist tapering/);
+  assert.doesNotMatch(xlPrompt, /\bboxy\b/i, 'Elongated 78cm oversized parka prompt must NEVER contain the word "boxy"');
+  assert.doesNotMatch(xlPrompt, /OVERSIZED VOLUME & SHOULDER-DROP LOCK/);
+  assert.doesNotMatch(xlPrompt, /CRITICAL CROP & BASE-TWIN HEM OVERRIDE/);
+  assert.doesNotMatch(xlPrompt, /EXCLUDED SLOTS \(DO NOT RENDER\)/);
+
+  // 3. Regular fitted shell + cropped trouser inseam override omit oversized and uncuffed locks
+  const fittedCroppedBottomReport = evaluateOutfit(
+    techPack,
+    techItems,
+    { outerwear: 'S', top: 'M', bottom: 'S' },
+    profile,
+    { measurementOverrides: { bottom: { inseamCm: 70 } } }
+  );
+  assert.ok(fittedCroppedBottomReport.slots.outerwear.deltas.chestEaseCm < 26);
+  assert.ok(fittedCroppedBottomReport.slots.bottom.deltas.inseamDeltaCm < -1.0);
+  const fittedPrompt = compileTryOnPrompt({
+    pack: techPack,
+    outfitReport: fittedCroppedBottomReport,
+    scenePreset: SCENE_PRESETS[1]
+  });
+  assert.doesNotMatch(fittedPrompt, /OVERSIZED VOLUME & SHOULDER-DROP LOCK/);
+  assert.doesNotMatch(fittedPrompt, /ELONGATED OVERSIZED LENGTH & VOLUME LOCK/);
+  assert.doesNotMatch(fittedPrompt, /TROUSER HEM & BREAK LOCK/);
 });
 
 test('vision body analyzer falls back cleanly to neutral estimates when no API keys exist', async () => {
@@ -224,8 +328,8 @@ test('HTTP API supports dual Face+Body onboarding, Canonical Studio Twin, face-l
     assert.equal(bootRes.status, 200);
     const boot = await bootRes.json();
     const falProvider = boot.providerStatus.providers.find((p) => p.id === 'fal');
-    assert.equal(falProvider.models[0].id, 'fal-ai/nano-banana-pro/edit');
-    assert.ok(falProvider.models.some((m) => m.id === 'bytedance/seedream/v5.5/edit'));
+    assert.equal(falProvider.models[0].id, 'bytedance/seedream/v5.5/edit');
+    assert.equal(falProvider.models[1].id, 'fal-ai/nano-banana-pro/edit');
     assert.ok(falProvider.models.some((m) => m.id === 'fal-ai/kling/v1-5/kolors-virtual-try-on'));
 
     // 2. Upload separate Clear Face Photo + Full-Body Photo
