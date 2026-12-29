@@ -1,6 +1,6 @@
-// Exact-Sizing & Garment-vs-Body Fit Engine
-// Computes real centimeter ease deltas, fit verdicts, size recommendations,
-// and measurement-grounded visual prompts for frontier image models.
+// Exact-Sizing, 3D Proportion Spec & In-Context Owned-Clothes Calibration Engine
+// Computes real centimeter ease deltas, crop/hem geometry, fit verdicts,
+// anchor-to-target in-context learning deltas, and multimodal reference prompts.
 
 import { SIZES, getGarmentById } from './catalog.mjs';
 
@@ -18,10 +18,6 @@ const FIT_PREF_EASE_SHIFT = {
   oversized: +7
 };
 
-/**
- * Estimate anthropometric body measurements from height, weight, and build
- * so onboarding takes 10 seconds while still allowing exact manual overrides.
- */
 export function estimateBodyMeasurements({ heightCm = 178, weightKg = 74, build = 'average' } = {}) {
   const h = clamp(Number(heightCm) || 178, 145, 215);
   const w = clamp(Number(weightKg) || 74, 42, 160);
@@ -48,9 +44,6 @@ export function estimateBodyMeasurements({ heightCm = 178, weightKg = 74, build 
   };
 }
 
-/**
- * Normalize a user profile by filling any omitted measurements from the estimator.
- */
 export function normalizeProfile(profile = {}) {
   const est = estimateBodyMeasurements({
     heightCm: profile.heightCm ?? 178,
@@ -63,7 +56,7 @@ export function normalizeProfile(profile = {}) {
     handle: profile.handle || '@alex.fits',
     fitPreference: ['tailored', 'regular', 'oversized'].includes(profile.fitPreference)
       ? profile.fitPreference
-      : 'relaxed' === profile.fitPreference ? 'oversized' : 'regular',
+      : profile.fitPreference === 'relaxed' ? 'oversized' : 'regular',
     shoeSizeUS: String(profile.shoeSizeUS || '10'),
     photoDataUrl: profile.photoDataUrl || null,
     heightCm: round1(Number(profile.heightCm) || est.heightCm),
@@ -78,9 +71,6 @@ export function normalizeProfile(profile = {}) {
   };
 }
 
-/**
- * Determine target ease range based on garment cut + user's fit preference.
- */
 function getTargetUpperChestEase(intendedCut, fitPreference) {
   const shift = FIT_PREF_EASE_SHIFT[fitPreference] || 0;
   switch (intendedCut) {
@@ -91,7 +81,7 @@ function getTargetUpperChestEase(intendedCut, fitPreference) {
     case 'relaxed-technical': return { min: 14 + shift * 0.6, ideal: 21 + shift * 0.8, max: 30 + shift };
     case 'relaxed-boxy':      return { min: 14 + shift * 0.6, ideal: 20 + shift * 0.8, max: 29 + shift };
     case 'boxy-cropped':
-    case 'oversized-cropped': return { min: 18 + shift * 0.6, ideal: 26 + shift * 0.8, max: 36 + shift };
+    case 'oversized-cropped': return { min: 16 + shift * 0.6, ideal: 24 + shift * 0.8, max: 35 + shift };
     default:                  return { min: 10 + shift * 0.5, ideal: 16 + shift * 0.7, max: 24 + shift };
   }
 }
@@ -102,10 +92,14 @@ function getTargetBottomWaistEase(intendedCut, fitPreference) {
 }
 
 /**
- * Evaluate exact garment fit on the user's body for a single item + selected size.
+ * Evaluate exact garment fit on the user's body, allowing live measurement overrides
+ * (e.g., when a user enters real flat-lay measurements from a listing or tweaks crop length).
  */
-export function evaluateGarmentFit(garmentOrId, size, rawProfile) {
-  const garment = typeof garmentOrId === 'string' ? getGarmentById(garmentOrId) : garmentOrId;
+export function evaluateGarmentFit(garmentOrId, size, rawProfile, measurementOverride = null, customGarmentMap = {}) {
+  const garment =
+    typeof garmentOrId === 'string'
+      ? customGarmentMap[garmentOrId] || getGarmentById(garmentOrId)
+      : garmentOrId;
   const profile = normalizeProfile(rawProfile);
 
   if (!garment) {
@@ -122,7 +116,8 @@ export function evaluateGarmentFit(garmentOrId, size, rawProfile) {
       verdict: selected === String(profile.shoeSizeUS) ? 'Dialed In' : 'Custom Size',
       verdictTone: selected === String(profile.shoeSizeUS) ? 'ideal' : 'relaxed',
       fitScore: selected === String(profile.shoeSizeUS) ? 96 : 82,
-      scaleMeter: 50, // 0=too tight, 50=ideal, 100=too big
+      scaleMeter: 50,
+      spec: { soleHeightCm: garment.intendedCut === 'chunky' ? 4.2 : 2.5 },
       metrics: [
         { label: 'US Size', value: `US ${selected}`, note: 'True to size' },
         { label: 'Profile', value: garment.intendedCut, note: garment.styleNotes }
@@ -141,6 +136,7 @@ export function evaluateGarmentFit(garmentOrId, size, rawProfile) {
       verdictTone: 'ideal',
       fitScore: 95,
       scaleMeter: 50,
+      spec: {},
       metrics: [
         { label: 'Sizing', value: 'One Size', note: 'Adjustable proportion' },
         { label: 'Placement', value: garment.intendedCut, note: garment.styleNotes }
@@ -150,13 +146,16 @@ export function evaluateGarmentFit(garmentOrId, size, rawProfile) {
   }
 
   const validSize = SIZES.includes(size) ? size : 'M';
-  const spec = garment.sizes[validSize];
+  const baseSpec = garment.sizes?.[validSize] || garment.sizes?.M || {};
+  const spec = mergeMeasurementOverride(baseSpec, measurementOverride);
 
   // Upper body (outerwear / top)
   if (garment.slot === 'outerwear' || garment.slot === 'top') {
     const chestEaseCm = round1(spec.chestCm - profile.chestCm);
     const shoulderDropPerSideCm = round1((spec.shoulderCm - profile.shoulderCm) / 2);
+    // Natural waist/belt line sits right around torsoLengthCm from shoulder apex
     const hemDeltaFromWaistCm = round1(spec.lengthCm - profile.torsoLengthCm);
+    const isCropped = spec.lengthCm < 95 && hemDeltaFromWaistCm <= -1.5;
     const target = getTargetUpperChestEase(garment.intendedCut, profile.fitPreference);
 
     const { verdict, verdictTone, fitScore, scaleMeter } = scoreUpperFit(chestEaseCm, target, garment.slot);
@@ -173,13 +172,15 @@ export function evaluateGarmentFit(garmentOrId, size, rawProfile) {
     const hemDesc =
       spec.lengthCm >= 95
         ? `longline coat hitting ${spec.lengthCm > profile.heightCm * 0.65 ? 'below knee' : 'at knee'}`
-        : hemDeltaFromWaistCm < -2
-          ? `cropped ${Math.abs(hemDeltaFromWaistCm)}cm above belt line`
-          : hemDeltaFromWaistCm <= 4
-            ? `hits cleanly at hip/belt line (+${Math.max(0, hemDeltaFromWaistCm)}cm)`
-            : hemDeltaFromWaistCm <= 10
-              ? `relaxed length falling ${hemDeltaFromWaistCm}cm past hip`
-              : `elongated oversized drape (${hemDeltaFromWaistCm}cm below hip)`;
+        : hemDeltaFromWaistCm <= -4
+          ? `HIGH CROP — terminates ${Math.abs(hemDeltaFromWaistCm)}cm ABOVE belt/waistband, clearly exposing trouser waistband`
+          : hemDeltaFromWaistCm <= -1.5
+            ? `CROPPED — sits ${Math.abs(hemDeltaFromWaistCm)}cm above hip/belt line, showing top of trouser waistband`
+            : hemDeltaFromWaistCm <= 3.5
+              ? `hits cleanly at belt/hip line (+${Math.max(0, hemDeltaFromWaistCm)}cm)`
+              : hemDeltaFromWaistCm <= 9.5
+                ? `relaxed length falling ${hemDeltaFromWaistCm}cm past waist/belt`
+                : `elongated oversized drape (${hemDeltaFromWaistCm}cm below waist)`;
 
     const recommendedSize = findBestSize(garment, profile);
 
@@ -192,17 +193,20 @@ export function evaluateGarmentFit(garmentOrId, size, rawProfile) {
       verdictTone,
       fitScore,
       scaleMeter,
+      spec,
+      isCropped,
       deltas: {
         chestEaseCm,
         shoulderDropPerSideCm,
         hemDeltaFromWaistCm,
-        garmentLengthCm: spec.lengthCm
+        garmentLengthCm: spec.lengthCm,
+        sleeveCm: spec.sleeveCm || 23
       },
       metrics: [
         {
           label: 'Chest Ease',
           value: `${chestEaseCm >= 0 ? '+' : ''}${chestEaseCm}cm`,
-          note: chestEaseCm < 6 ? 'Pulling / tight across chest' : chestEaseCm > 30 ? 'High oversized volume' : 'Balanced drape room'
+          note: chestEaseCm < 6 ? 'Pulling / tight across chest' : chestEaseCm > 30 ? 'High boxy volume' : 'Balanced drape room'
         },
         {
           label: 'Shoulders',
@@ -210,7 +214,7 @@ export function evaluateGarmentFit(garmentOrId, size, rawProfile) {
           note: shoulderDesc
         },
         {
-          label: 'Hem Length',
+          label: isCropped ? 'Crop Line' : 'Hem Length',
           value: `${spec.lengthCm}cm`,
           note: hemDesc
         }
@@ -256,11 +260,13 @@ export function evaluateGarmentFit(garmentOrId, size, rawProfile) {
     verdictTone,
     fitScore,
     scaleMeter,
+    spec,
     deltas: {
       waistEaseCm,
       hipEaseCm,
       inseamDeltaCm,
-      legOpeningCm: spec.legOpeningCm
+      legOpeningCm: spec.legOpeningCm,
+      riseCm: spec.riseCm || 31
     },
     metrics: [
       {
@@ -283,6 +289,104 @@ export function evaluateGarmentFit(garmentOrId, size, rawProfile) {
       `Size ${validSize} (${verdict}): waist ${waistEaseCm >= 0 ? '+' : ''}${waistEaseCm}cm ease, ` +
       `hip +${hipEaseCm}cm ease, ${legDesc}, ${breakDesc}. Fabric is ${garment.fabric}.`
   };
+}
+
+function mergeMeasurementOverride(baseSpec, override) {
+  if (!override || typeof override !== 'object') return { ...baseSpec };
+  const merged = { ...baseSpec };
+  for (const key of ['chestCm', 'shoulderCm', 'lengthCm', 'sleeveCm', 'waistCm', 'hipCm', 'inseamCm', 'legOpeningCm', 'riseCm']) {
+    if (override[key] != null && Number.isFinite(Number(override[key])) && Number(override[key]) > 0) {
+      merged[key] = round1(Number(override[key]));
+    }
+  }
+  return merged;
+}
+
+/**
+ * In-Context Learning Calibration:
+ * Compare target outfit garments against the user's "Owned Clothes Fit Anchors"
+ * (photos of the user wearing garments they already own with known dimensions).
+ */
+export function computeAnchorCalibrations(outfitReport, ownedAnchors = []) {
+  if (!Array.isArray(ownedAnchors) || !ownedAnchors.length) return [];
+  const calibrations = [];
+
+  for (const [slot, slotReport] of Object.entries(outfitReport.slots || {})) {
+    if (!slotReport?.spec) continue;
+    // Match exact slot first, or fall back to comparing top<->outerwear upper-body anchors
+    const matching = ownedAnchors.filter((a) =>
+      a.slot === slot || ((slot === 'top' || slot === 'outerwear') && (a.slot === 'top' || a.slot === 'outerwear'))
+    );
+
+    for (const anchor of matching) {
+      const m = anchor.measurements || {};
+      const spec = slotReport.spec;
+      const notes = [];
+      const deltas = {};
+
+      if ((slot === 'top' || slot === 'outerwear') && (anchor.slot === 'top' || anchor.slot === 'outerwear')) {
+        if (m.lengthCm && spec.lengthCm) {
+          const d = round1(spec.lengthCm - Number(m.lengthCm));
+          deltas.lengthDeltaCm = d;
+          if (Math.abs(d) >= 1.5) {
+            notes.push(
+              d < 0
+                ? `${Math.abs(d)}cm SHORTER than your "${anchor.label}" (hem must sit ${Math.abs(d)}cm higher on your torso)`
+                : `${d}cm LONGER than your "${anchor.label}" (hem falls ${d}cm lower)`
+            );
+          } else {
+            notes.push(`virtually identical length (${d >= 0 ? '+' : ''}${d}cm) to your "${anchor.label}"`);
+          }
+        }
+        if (m.chestCm && spec.chestCm) {
+          const d = round1(spec.chestCm - Number(m.chestCm));
+          deltas.chestDeltaCm = d;
+          if (Math.abs(d) >= 2) {
+            notes.push(d > 0 ? `+${d}cm WIDER/boxier in chest` : `${Math.abs(d)}cm SLIMMER in chest`);
+          }
+        }
+        if (m.shoulderCm && spec.shoulderCm) {
+          const d = round1((spec.shoulderCm - Number(m.shoulderCm)) / 2);
+          deltas.shoulderDropDeltaCm = d;
+          if (Math.abs(d) >= 1) {
+            notes.push(`${d > 0 ? '+' : ''}${d}cm shoulder drop/side vs owned piece`);
+          }
+        }
+      } else if (slot === 'bottom' && anchor.slot === 'bottom') {
+        if (m.inseamCm && spec.inseamCm) {
+          const d = round1(spec.inseamCm - Number(m.inseamCm));
+          deltas.inseamDeltaCm = d;
+          notes.push(d > 0 ? `+${d}cm LONGER inseam (more stack)` : `${Math.abs(d)}cm SHORTER inseam`);
+        }
+        if (m.legOpeningCm && spec.legOpeningCm) {
+          const d = round1(spec.legOpeningCm - Number(m.legOpeningCm));
+          deltas.legOpeningDeltaCm = d;
+          notes.push(d > 0 ? `+${d}cm WIDER leg opening` : `${Math.abs(d)}cm MORE TAPERED leg`);
+        }
+        if (m.waistCm && spec.waistCm) {
+          const d = round1(spec.waistCm - Number(m.waistCm));
+          deltas.waistDeltaCm = d;
+          notes.push(`${d >= 0 ? '+' : ''}${d}cm waist difference`);
+        }
+      }
+
+      if (notes.length || anchor.fitNote) {
+        calibrations.push({
+          anchorId: anchor.id,
+          anchorLabel: anchor.label,
+          anchorSlot: anchor.slot,
+          targetSlot: slot,
+          targetGarmentName: slotReport.garment.name,
+          hasPhoto: Boolean(anchor.photoDataUrl),
+          anchorFitNote: anchor.fitNote || '',
+          deltas,
+          summary: notes.join('; ') || `Visual reference from your owned "${anchor.label}"`
+        });
+      }
+    }
+  }
+
+  return calibrations;
 }
 
 function scoreUpperFit(chestEaseCm, target, slot) {
@@ -333,7 +437,7 @@ function findBestSize(garment, profile) {
   let bestSize = 'M';
   let bestScore = -1;
   for (const sz of SIZES) {
-    const spec = garment.sizes[sz];
+    const spec = garment.sizes?.[sz];
     if (!spec) continue;
     let score = 0;
     if (garment.slot === 'outerwear' || garment.slot === 'top') {
@@ -354,10 +458,23 @@ function findBestSize(garment, profile) {
 }
 
 /**
- * Evaluate an entire configured outfit and compute recommended default sizes if omitted.
+ * Evaluate an entire configured outfit (supports hidden/toggled-off slots like outerwear,
+ * live measurement overrides per slot, custom garments, and owned-clothes fit anchors).
  */
-export function evaluateOutfit(pack, configuredItems, selectedSizes = {}, rawProfile = {}) {
+export function evaluateOutfit(
+  pack,
+  configuredItems,
+  selectedSizes = {},
+  rawProfile = {},
+  {
+    measurementOverrides = {},
+    disabledSlots = [],
+    customGarments = {},
+    ownedAnchors = []
+  } = {}
+) {
   const profile = normalizeProfile(rawProfile);
+  const disabledSet = new Set(disabledSlots || []);
   const slotReports = {};
   const resolvedSizes = {};
   let totalPrice = 0;
@@ -365,16 +482,18 @@ export function evaluateOutfit(pack, configuredItems, selectedSizes = {}, rawPro
   let scoreCount = 0;
 
   for (const [slot, garmentId] of Object.entries(configuredItems)) {
-    const garment = getGarmentById(garmentId);
+    if (disabledSet.has(slot) || !garmentId) continue;
+    const garment = customGarments[garmentId] || getGarmentById(garmentId);
     if (!garment) continue;
-    totalPrice += garment.price;
+    totalPrice += Number(garment.price || 0);
 
-    // Pick user's selected size, or fall back to recommended size for their body!
-    const initialEval = evaluateGarmentFit(garment, selectedSizes[slot] || 'M', profile);
+    const override = measurementOverrides?.[slot] || null;
+    const initialEval = evaluateGarmentFit(garment, selectedSizes[slot] || 'M', profile, override, customGarments);
     const chosenSize = selectedSizes[slot] || initialEval.recommendedSize;
-    const report = chosenSize === initialEval.selectedSize
-      ? initialEval
-      : evaluateGarmentFit(garment, chosenSize, profile);
+    const report =
+      chosenSize === initialEval.selectedSize
+        ? initialEval
+        : evaluateGarmentFit(garment, chosenSize, profile, override, customGarments);
 
     slotReports[slot] = { ...report, garment };
     resolvedSizes[slot] = chosenSize;
@@ -388,7 +507,7 @@ export function evaluateOutfit(pack, configuredItems, selectedSizes = {}, rawPro
   const bundlePrice = Math.round(totalPrice * (1 - bundleDiscountPct / 100));
   const overallFitScore = scoreCount ? Math.round(scoreSum / scoreCount) : 90;
 
-  return {
+  const baseReport = {
     packId: pack?.id,
     profileSummary: {
       heightCm: profile.heightCm,
@@ -398,47 +517,102 @@ export function evaluateOutfit(pack, configuredItems, selectedSizes = {}, rawPro
       chestCm: profile.chestCm,
       shoulderCm: profile.shoulderCm,
       waistCm: profile.waistCm,
-      inseamCm: profile.inseamCm
+      hipCm: profile.hipCm,
+      inseamCm: profile.inseamCm,
+      torsoLengthCm: profile.torsoLengthCm
     },
     overallFitScore,
     totalPrice,
     bundlePrice,
     bundleDiscountPct,
+    disabledSlots: [...disabledSet],
     resolvedSizes,
     slots: slotReports
   };
+
+  baseReport.calibrations = computeAnchorCalibrations(baseReport, ownedAnchors);
+  return baseReport;
 }
 
 /**
- * Compile a measurement-grounded, photorealistic editorial try-on prompt
- * for frontier multi-reference models (Gemini Image, FLUX.2, GPT Image, FASHN).
+ * Compile a richly grounded multimodal prompt referencing:
+ * - User identity photo
+ * - 3D Parametric Blueprint / Depth Map (strict crop/hem/proportion lock!)
+ * - Owned-Clothes Fit Anchor photos (in-context learning deltas!)
+ * - Target Garment flat-lay & on-model reference photos (with optional model stats)
  */
-export function compileTryOnPrompt({ pack, outfitReport, scenePreset, hasUserPhoto }) {
+export function compileTryOnPrompt({
+  pack,
+  outfitReport,
+  scenePreset,
+  referenceManifest = [],
+  hasUserPhoto = false,
+  hasBlueprint3D = false
+}) {
   const p = outfitReport.profileSummary;
   const heightFt = Math.floor(p.heightCm / 30.48);
   const heightIn = Math.round((p.heightCm / 2.54) % 12);
 
+  const refLines = referenceManifest.map((ref, idx) =>
+    `- [IMAGE ${idx + 1} · ${ref.role}]: ${ref.description}`
+  );
+
   const garmentLines = Object.entries(outfitReport.slots).map(([slot, r]) => {
     const g = r.garment;
-    return `- ${slot.toUpperCase()}: ${g.brand} "${g.name}" in ${g.color} — ${r.visualSummary}`;
+    const modelStatNote = g.modelStats?.heightCm || g.modelStats?.wearingSize
+      ? ` (On-model ref: model ${g.modelStats.heightCm ? `${g.modelStats.heightCm}cm` : ''}${g.modelStats.weightKg ? `/${g.modelStats.weightKg}kg` : ''} wearing ${g.modelStats.wearingSize || 'sample'})`
+      : '';
+    return `- ${slot.toUpperCase()}: ${g.brand} "${g.name}" in ${g.color} — ${r.visualSummary}${modelStatNote}`;
   });
+
+  const calibrationLines = (outfitReport.calibrations || []).map((c) =>
+    `- ${c.targetSlot.toUpperCase()} vs. User's Owned "${c.anchorLabel}": ${c.summary}${c.anchorFitNote ? ` (User note on owned piece: "${c.anchorFitNote}")` : ''}`
+  );
+
+  const cropEnforcement = [];
+  for (const [slot, r] of Object.entries(outfitReport.slots || {})) {
+    if (r.isCropped) {
+      cropEnforcement.push(
+        `CRITICAL CROP ENFORCEMENT (${slot.toUpperCase()}): The ${r.garment.name} is ${r.deltas.garmentLengthCm}cm long (${Math.abs(r.deltas.hemDeltaFromWaistCm)}cm ABOVE the user's natural waist/belt line). DO NOT lengthen it to standard shirt length — strictly follow the elevated crop hem shown in the 3D Fit Blueprint so the trouser waistband / belt line is visibly exposed.`
+      );
+    }
+  }
 
   return [
     hasUserPhoto
-      ? `Generate a hyper-realistic full-body fashion photograph of the EXACT person in the reference photo (strictly preserve their face, hairstyle, skin tone, proportions, and identity) wearing the complete configured outfit below.`
-      : `Generate a hyper-realistic full-body editorial fashion photograph of a ${heightFt}'${heightIn}" (${p.heightCm}cm, ${p.weightKg}kg, ${p.build} build) person wearing the complete configured outfit below.`,
+      ? `Generate a single hyper-realistic full-body fashion photograph of the EXACT person in the User Identity reference image (strictly preserve their face, hairstyle, skin tone, build, and identity) wearing the complete configured outfit below.`
+      : `Generate a single hyper-realistic full-body editorial fashion photograph of a ${heightFt}'${heightIn}" (${p.heightCm}cm, ${p.weightKg}kg, ${p.build} build) person wearing the complete configured outfit below.`,
     ``,
-    `SUBJECT PROPORTIONS (anchor garment scale accurately to this exact frame):`,
+    ...(refLines.length ? [`ATTACHED REFERENCE IMAGES (USE EACH FOR ITS EXACT ROLE):`, ...refLines, ``] : []),
+    ...(hasBlueprint3D
+      ? [
+          `STRICT 3D PROPORTION & SILHOUETTE LOCK:`,
+          `- Treat the attached 3D Parametric Fit Blueprint as the EXACT geometric ground truth for garment length, crop line, shoulder drop width, torso boxy volume, sleeve termination, and trouser leg opening / ankle stack.`,
+          `- Convert the 3D clay/shaded proportions into a 100% real photograph — keep ZERO 3D/CGI artifacts, ZERO mannequin textures, and ZERO text labels, while strictly preserving every garment boundary and hem line.`,
+          ``
+        ]
+      : []),
+    ...cropEnforcement,
+    ...(cropEnforcement.length ? [``] : []),
+    `SUBJECT PROPORTIONS:`,
     `- Height: ${p.heightCm}cm (${heightFt}'${heightIn}"), Weight: ${p.weightKg}kg, Build: ${p.build}`,
-    `- Body Measurements: Chest ${p.chestCm}cm, Shoulders ${p.shoulderCm}cm, Waist ${p.waistCm}cm, Inseam ${p.inseamCm}cm`,
+    `- Body Measurements: Chest ${p.chestCm}cm, Shoulders ${p.shoulderCm}cm, Waist ${p.waistCm}cm, Hips ${p.hipCm}cm, Inseam ${p.inseamCm}cm, Torso-to-Waist ${p.torsoLengthCm}cm`,
     ``,
-    `EXACT GARMENTS & PHYSICAL SIZING DRAPE (DO NOT auto-tailor away intentional tightness or oversize):`,
+    ...(calibrationLines.length
+      ? [
+          `IN-CONTEXT FIT CALIBRATION (COMPARED TO USER'S OWNED CLOTHES PHOTOS):`,
+          ...calibrationLines,
+          `- Use the user's owned-clothes anchor photo(s) to calibrate how real fabric lengths sit on their exact torso/legs, then apply the exact centimeter deltas above.`,
+          ``
+        ]
+      : []),
+    `EXACT GARMENTS & PHYSICAL DRAPE (DO NOT auto-tailor away crop, tightness, or boxy oversize):`,
     ...garmentLines,
     ``,
     `SCENE & PHOTOGRAPHY DIRECTION:`,
     `- ${scenePreset?.prompt || 'Full-body street style editorial photograph in natural overcast daylight.'}`,
     `- Full head-to-toe framing showing footwear and trouser hem break clearly.`,
-    `- Realistic fabric gravity, creases, tension folds, matte/sheen contrast, and natural contact shadows. Zero CGI gloss or AI plastic skin.`
+    `- Authentic fabric weave, natural creases, gravity folds, and camera grain. Zero AI plastic skin.`
   ].join('\n');
 }
 

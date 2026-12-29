@@ -74,6 +74,29 @@ export const GARMENTS = {
       XXL:{ chestCm: 150, shoulderCm: 61, lengthCm: 70, sleeveCm: 70 }
     }
   },
+  'top-cropped-boxy-tee': {
+    id: 'top-cropped-boxy-tee',
+    slot: 'top',
+    brand: 'FORM // 04',
+    name: 'Cropped 360gsm Boxy Studio Tee',
+    color: 'Washed Chalk',
+    swatch: '#ece7de',
+    accent: '#cec7ba',
+    price: 78,
+    fabric: '360gsm Heavyweight Dry-Hand Cotton Jersey',
+    fabricWeight: 'heavy-structured',
+    intendedCut: 'boxy-cropped',
+    styleNotes: 'Intentionally cropped above the trouser waistband with wide drop shoulders and stiff boxy drape that exposes the belt/waistline.',
+    buyUrl: 'https://example.com/shop/top-cropped-boxy-tee',
+    sizes: {
+      XS: { chestCm: 108, shoulderCm: 49, lengthCm: 52.5, sleeveCm: 20.5 },
+      S:  { chestCm: 114, shoulderCm: 51, lengthCm: 55, sleeveCm: 21.5 },
+      M:  { chestCm: 120, shoulderCm: 53.5, lengthCm: 57.5, sleeveCm: 23 },
+      L:  { chestCm: 126, shoulderCm: 56, lengthCm: 60.5, sleeveCm: 24.5 },
+      XL: { chestCm: 134, shoulderCm: 58.5, lengthCm: 63.5, sleeveCm: 26 },
+      XXL:{ chestCm: 142, shoulderCm: 61, lengthCm: 66.5, sleeveCm: 27.5 }
+    }
+  },
   'top-heavy-tee': {
     id: 'top-heavy-tee',
     slot: 'top',
@@ -422,7 +445,7 @@ export const WEEKLY_PACKS = [
     accentHex: '#d4ff2a',
     slots: {
       outerwear: ['jkt-waxed-work', 'jkt-nylon-bomber'],
-      top: ['top-heavy-tee', 'top-waffle-thermal'],
+      top: ['top-cropped-boxy-tee', 'top-heavy-tee', 'top-waffle-thermal'],
       bottom: ['btm-double-knee', 'btm-pleated-cargo'],
       footwear: ['shoe-lug-derby', 'shoe-retro-runner'],
       accessory: ['acc-silver-crossbody', 'acc-beanie-rib']

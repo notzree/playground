@@ -1,4 +1,4 @@
-// Zero-dependency Node 22 HTTP server for FITDROP v1 MVP
+// Zero-dependency Node 22 HTTP server for FITDROP v1 MVP (+ Path 1 3D Blueprint & Multi-Context Calibration)
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, resolve } from 'node:path';
@@ -29,7 +29,7 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon'
 };
 
-const MAX_BODY_BYTES = 12 * 1024 * 1024; // 12MB to comfortably allow base64 phone photos
+const MAX_BODY_BYTES = 24 * 1024 * 1024; // 24MB to support multi-reference PNG/JPEG uploads + 3D blueprint & depth maps
 
 function sendJson(res, status, data) {
   const body = JSON.stringify(data);
@@ -46,7 +46,7 @@ async function readJsonBody(req) {
   for await (const chunk of req) {
     total += chunk.length;
     if (total > MAX_BODY_BYTES) {
-      throw Object.assign(new Error('Request payload too large (max 12MB).'), { statusCode: 413 });
+      throw Object.assign(new Error('Request payload too large (max 24MB).'), { statusCode: 413 });
     }
     chunks.push(chunk);
   }
@@ -63,11 +63,28 @@ export function createAppServer({ publicDir, dataDir }) {
   const store = new FitDropStore(dataDir);
   const resolvedPublicDir = resolve(publicDir);
 
+  function getMergedGarments() {
+    const merged = { ...GARMENTS, ...(store.state.customGarments || {}) };
+    // Attach saved modelStats onto garment view if available
+    const out = {};
+    for (const [id, g] of Object.entries(merged)) {
+      const refs = store.state.garmentRefs?.[id];
+      out[id] = refs?.modelStats ? { ...g, modelStats: refs.modelStats } : g;
+    }
+    return out;
+  }
+
   function buildEnrichedPacks() {
     const profile = store.getProfile();
+    const customGarments = store.state.customGarments || {};
+    const ownedAnchors = store.state.ownedAnchors || [];
+
     return WEEKLY_PACKS.map((pack) => {
       const defaults = getDefaultPackConfig(pack.id);
-      const evaluation = evaluateOutfit(pack, defaults, {}, profile);
+      const evaluation = evaluateOutfit(pack, defaults, {}, profile, {
+        customGarments,
+        ownedAnchors
+      });
       const social = store.state.packSocial[pack.id] || { cop: 0, drop: 0, saved: false, userVote: null, comments: [] };
       return {
         ...pack,
@@ -99,7 +116,9 @@ export function createAppServer({ publicDir, dataDir }) {
           sizes: SIZES,
           shoeSizes: SHOE_SIZES,
           scenePresets: SCENE_PRESETS,
-          garments: GARMENTS,
+          garments: getMergedGarments(),
+          garmentRefs: store.state.garmentRefs || {},
+          ownedAnchors: store.state.ownedAnchors || [],
           packs: buildEnrichedPacks(),
           profile,
           feedPosts: store.state.feedPosts,
@@ -122,16 +141,61 @@ export function createAppServer({ publicDir, dataDir }) {
         return sendJson(res, 200, { measurements: estimateBodyMeasurements(body) });
       }
 
+      // === OWNED CLOTHES FIT ANCHORS (IN-CONTEXT LEARNING) ===
+      if (pathname === '/api/anchors' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const anchor = store.addOwnedAnchor(body);
+        return sendJson(res, 201, { anchor, ownedAnchors: store.state.ownedAnchors });
+      }
+
+      const anchorDelMatch = pathname.match(/^\/api\/anchors\/([^/]+)$/);
+      if (anchorDelMatch && method === 'DELETE') {
+        const removed = store.removeOwnedAnchor(decodeURIComponent(anchorDelMatch[1]));
+        if (!removed) return sendJson(res, 404, { error: 'Owned fit anchor not found' });
+        return sendJson(res, 200, { ok: true, ownedAnchors: store.state.ownedAnchors });
+      }
+
+      // === CUSTOM GARMENTS & GARMENT REFERENCE MEDIA ===
+      if (pathname === '/api/garments/custom' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const garment = store.upsertCustomGarment(body);
+        return sendJson(res, 201, {
+          garment,
+          garments: getMergedGarments(),
+          garmentRefs: store.state.garmentRefs
+        });
+      }
+
+      const garmentRefsMatch = pathname.match(/^\/api\/garments\/([^/]+)\/refs$/);
+      if (garmentRefsMatch && method === 'PUT') {
+        const body = await readJsonBody(req);
+        const garmentId = decodeURIComponent(garmentRefsMatch[1]);
+        const refs = store.setGarmentRefs(garmentId, body);
+        return sendJson(res, 200, {
+          garmentId,
+          refs,
+          garments: getMergedGarments(),
+          garmentRefs: store.state.garmentRefs
+        });
+      }
+
+      // === LIVE SIZING ENGINE EVALUATION ===
       if (pathname === '/api/sizing/evaluate' && method === 'POST') {
         const body = await readJsonBody(req);
         const pack = getPackById(body.packId);
         const items = body.configuredItems || getDefaultPackConfig(pack.id);
         const sizes = body.sizes || {};
         const profile = body.profileOverride ? { ...store.getProfile(), ...body.profileOverride } : store.getProfile();
-        const evaluation = evaluateOutfit(pack, items, sizes, profile);
+        const evaluation = evaluateOutfit(pack, items, sizes, profile, {
+          measurementOverrides: body.measurementOverrides || {},
+          disabledSlots: body.disabledSlots || [],
+          customGarments: getMergedGarments(),
+          ownedAnchors: store.state.ownedAnchors || []
+        });
         return sendJson(res, 200, { evaluation });
       }
 
+      // === AI TRY-ON GENERATION (MULTI-REFERENCE + 3D BLUEPRINT/DEPTH + OWNED ANCHORS) ===
       if (pathname === '/api/tryon/generate' && method === 'POST') {
         const body = await readJsonBody(req);
         const pack = getPackById(body.packId);
@@ -139,10 +203,21 @@ export function createAppServer({ publicDir, dataDir }) {
         const sizes = body.sizes || {};
         const scenePreset = SCENE_PRESETS.find((s) => s.id === body.sceneId) || SCENE_PRESETS[0];
         const profile = store.getProfile();
-        const outfitReport = evaluateOutfit(pack, items, sizes, profile);
+        const mergedGarments = getMergedGarments();
+
+        const outfitReport = evaluateOutfit(pack, items, sizes, profile, {
+          measurementOverrides: body.measurementOverrides || {},
+          disabledSlots: body.disabledSlots || [],
+          customGarments: mergedGarments,
+          ownedAnchors: store.state.ownedAnchors || []
+        });
 
         const activeProvider = body.provider || store.state.providerSettings.provider || 'demo';
         const activeModel = body.model || store.state.providerSettings.model;
+
+        const sizeBadge = outfitReport.slots.outerwear
+          ? `OUTER ${outfitReport.resolvedSizes.outerwear} · TOP ${outfitReport.resolvedSizes.top || 'M'}`
+          : `TOP ${outfitReport.resolvedSizes.top || 'M'} · BTM ${outfitReport.resolvedSizes.bottom || 'M'}`;
 
         const result = await runTryOnGeneration({
           pack,
@@ -150,10 +225,16 @@ export function createAppServer({ publicDir, dataDir }) {
           scenePreset,
           userPhotoDataUrl: body.userPhotoDataUrl ?? profile.photoDataUrl,
           garmentPhotoDataUrl: body.garmentPhotoDataUrl || null,
+          blueprintPngDataUrl: body.blueprintPngDataUrl || null,
+          depthMapPngDataUrl: body.depthMapPngDataUrl || null,
+          includeBlueprint3D: body.includeBlueprint3D !== false,
+          includeOwnedAnchors: body.includeOwnedAnchors !== false,
+          ownedAnchors: store.state.ownedAnchors || [],
+          garmentRefs: store.state.garmentRefs || {},
           provider: activeProvider,
           model: activeModel,
           savedSecrets: store.secrets,
-          sizeBadge: `OUTER ${outfitReport.resolvedSizes.outerwear || 'M'} · BTM ${outfitReport.resolvedSizes.bottom || 'M'}`
+          sizeBadge
         });
 
         const savedRender = store.addRender({
@@ -166,6 +247,8 @@ export function createAppServer({ publicDir, dataDir }) {
           imageDataUrl: result.imageDataUrl,
           provider: result.provider,
           model: result.model,
+          refsUsed: result.refsUsed || 0,
+          referenceSummary: result.referenceSummary || [],
           prompt: result.prompt,
           durationMs: result.durationMs
         });
@@ -177,22 +260,32 @@ export function createAppServer({ publicDir, dataDir }) {
         });
       }
 
+      // === SIDE-BY-SIDE SIZE COMPARE (WITH DUAL 3D BLUEPRINTS!) ===
       if (pathname === '/api/tryon/compare' && method === 'POST') {
         const body = await readJsonBody(req);
         const pack = getPackById(body.packId);
         const items = body.configuredItems || getDefaultPackConfig(pack.id);
         const baseSizes = body.sizes || {};
-        const compareSlot = body.compareSlot || 'outerwear';
-        const sizeA = body.sizeA || 'M';
+        const compareSlot = body.compareSlot || 'top';
+        const sizeA = body.sizeA || 'S';
         const sizeB = body.sizeB || 'XL';
         const scenePreset = SCENE_PRESETS.find((s) => s.id === body.sceneId) || SCENE_PRESETS[0];
         const profile = store.getProfile();
+        const mergedGarments = getMergedGarments();
 
         const sizesA = { ...baseSizes, [compareSlot]: sizeA };
         const sizesB = { ...baseSizes, [compareSlot]: sizeB };
 
-        const evalA = evaluateOutfit(pack, items, sizesA, profile);
-        const evalB = evaluateOutfit(pack, items, sizesB, profile);
+        const evalA = evaluateOutfit(pack, items, sizesA, profile, {
+          disabledSlots: body.disabledSlots || [],
+          customGarments: mergedGarments,
+          ownedAnchors: store.state.ownedAnchors || []
+        });
+        const evalB = evaluateOutfit(pack, items, sizesB, profile, {
+          disabledSlots: body.disabledSlots || [],
+          customGarments: mergedGarments,
+          ownedAnchors: store.state.ownedAnchors || []
+        });
 
         const activeProvider = body.provider || store.state.providerSettings.provider || 'demo';
         const activeModel = body.model || store.state.providerSettings.model;
@@ -204,6 +297,12 @@ export function createAppServer({ publicDir, dataDir }) {
             scenePreset,
             userPhotoDataUrl: profile.photoDataUrl,
             garmentPhotoDataUrl: body.garmentPhotoDataUrl || null,
+            blueprintPngDataUrl: body.blueprintAPngDataUrl || null,
+            depthMapPngDataUrl: body.depthMapAPngDataUrl || null,
+            includeBlueprint3D: body.includeBlueprint3D !== false,
+            includeOwnedAnchors: body.includeOwnedAnchors !== false,
+            ownedAnchors: store.state.ownedAnchors || [],
+            garmentRefs: store.state.garmentRefs || {},
             provider: activeProvider,
             model: activeModel,
             savedSecrets: store.secrets,
@@ -215,6 +314,12 @@ export function createAppServer({ publicDir, dataDir }) {
             scenePreset,
             userPhotoDataUrl: profile.photoDataUrl,
             garmentPhotoDataUrl: body.garmentPhotoDataUrl || null,
+            blueprintPngDataUrl: body.blueprintBPngDataUrl || null,
+            depthMapPngDataUrl: body.depthMapBPngDataUrl || null,
+            includeBlueprint3D: body.includeBlueprint3D !== false,
+            includeOwnedAnchors: body.includeOwnedAnchors !== false,
+            ownedAnchors: store.state.ownedAnchors || [],
+            garmentRefs: store.state.garmentRefs || {},
             provider: activeProvider,
             model: activeModel,
             savedSecrets: store.secrets,
@@ -284,7 +389,6 @@ export function createAppServer({ publicDir, dataDir }) {
           });
           return res.end(method === 'HEAD' ? undefined : buf);
         } catch {
-          // SPA fallback for non-API routes
           if (!pathname.startsWith('/api/')) {
             const indexBuf = await readFile(join(resolvedPublicDir, 'index.html'));
             res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });

@@ -1,6 +1,6 @@
 // Minimal PWA Service Worker for installability + shell caching
-const CACHE_NAME = 'fitdrop-shell-v1';
-const SHELL_ASSETS = ['/', '/styles.css', '/app.js', '/manifest.webmanifest', '/icon.svg'];
+const CACHE_NAME = 'fitdrop-shell-v2';
+const SHELL_ASSETS = ['/', '/styles.css', '/app.js', '/fit3d.js', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

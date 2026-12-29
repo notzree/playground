@@ -120,7 +120,12 @@ function createInitialStore() {
     },
     packSocial,
     feedPosts: buildSeedCommunityPosts(),
-    renders: []
+    renders: [],
+    // In-context calibration wardrobe: photos of user in clothes they already own + known dimensions
+    ownedAnchors: [],
+    // User-created custom garments & per-garment reference media (flat-lay + on-model photos + optional model stats)
+    customGarments: {},
+    garmentRefs: {}
   };
 }
 
@@ -131,6 +136,10 @@ export class FitDropStore {
     this.secretsPath = join(dataDir, 'secrets.json');
     mkdirSync(dataDir, { recursive: true });
     this.state = this.#loadJson(this.storePath, () => createInitialStore());
+    // Backward-compatible migrations for existing store.json files
+    if (!Array.isArray(this.state.ownedAnchors)) this.state.ownedAnchors = [];
+    if (!this.state.customGarments || typeof this.state.customGarments !== 'object') this.state.customGarments = {};
+    if (!this.state.garmentRefs || typeof this.state.garmentRefs !== 'object') this.state.garmentRefs = {};
     this.secrets = this.#loadJson(this.secretsPath, () => ({}));
   }
 
@@ -304,6 +313,149 @@ export class FitDropStore {
     this.saveState();
     return post;
   }
+
+  // === OWNED CLOTHES FIT ANCHORS (IN-CONTEXT LEARNING) ===
+  addOwnedAnchor({ label, slot = 'top', photoDataUrl = null, measurements = {}, fitNote = '' }) {
+    const clean = {
+      id: randomUUID(),
+      label: String(label || 'Owned Reference Piece').trim().slice(0, 80),
+      slot: ['outerwear', 'top', 'bottom'].includes(slot) ? slot : 'top',
+      photoDataUrl: typeof photoDataUrl === 'string' && photoDataUrl.startsWith('data:image/') ? photoDataUrl : null,
+      measurements: sanitizeMeasurements(measurements),
+      fitNote: String(fitNote || '').trim().slice(0, 220),
+      createdAt: new Date().toISOString()
+    };
+    this.state.ownedAnchors.unshift(clean);
+    if (this.state.ownedAnchors.length > 8) {
+      this.state.ownedAnchors = this.state.ownedAnchors.slice(0, 8);
+    }
+    this.saveState();
+    return clean;
+  }
+
+  removeOwnedAnchor(anchorId) {
+    const before = this.state.ownedAnchors.length;
+    this.state.ownedAnchors = this.state.ownedAnchors.filter((a) => a.id !== anchorId);
+    if (this.state.ownedAnchors.length !== before) {
+      this.saveState();
+      return true;
+    }
+    return false;
+  }
+
+  // === GARMENT VISUAL REFERENCES (PRODUCT FLAT-LAYS + ON-MODEL PHOTOS + OPTIONAL MODEL STATS) ===
+  setGarmentRefs(garmentId, patch = {}) {
+    const existing = this.state.garmentRefs[garmentId] || {
+      productPhotos: [],
+      modelPhotos: [],
+      modelStats: { heightCm: null, weightKg: null, wearingSize: '' }
+    };
+
+    const next = {
+      productPhotos: Array.isArray(patch.productPhotos)
+        ? patch.productPhotos.filter(isImageDataUrl).slice(0, 3)
+        : existing.productPhotos,
+      modelPhotos: Array.isArray(patch.modelPhotos)
+        ? patch.modelPhotos.filter(isImageDataUrl).slice(0, 3)
+        : existing.modelPhotos,
+      modelStats: patch.modelStats
+        ? {
+            heightCm: patch.modelStats.heightCm ? Number(patch.modelStats.heightCm) : null,
+            weightKg: patch.modelStats.weightKg ? Number(patch.modelStats.weightKg) : null,
+            wearingSize: String(patch.modelStats.wearingSize || '').trim().slice(0, 12)
+          }
+        : existing.modelStats
+    };
+
+    this.state.garmentRefs[garmentId] = next;
+    this.saveState();
+    return next;
+  }
+
+  // === CUSTOM GARMENTS (ANY REAL PIECE WITH MEASUREMENTS + PHOTOS) ===
+  upsertCustomGarment(input = {}) {
+    const id = input.id || `custom-${randomUUID().slice(0, 8)}`;
+    const slot = ['outerwear', 'top', 'bottom', 'footwear', 'accessory'].includes(input.slot) ? input.slot : 'top';
+    const isUpper = slot === 'outerwear' || slot === 'top';
+    const isBottom = slot === 'bottom';
+
+    const m = sanitizeMeasurements(input.measurements || {});
+    // Build graded S–XXL around user's provided base measurements so size switching works smoothly
+    const baseSize = ['XS', 'S', 'M', 'L', 'XL', 'XXL'].includes(input.baseSize) ? input.baseSize : 'M';
+    const sizes = isUpper || isBottom ? buildGradedSizes(slot, baseSize, m) : undefined;
+
+    const garment = {
+      id,
+      slot,
+      isCustom: true,
+      brand: String(input.brand || 'CUSTOM PIECE').trim().slice(0, 40),
+      name: String(input.name || 'Custom Cropped Garment').trim().slice(0, 70),
+      color: String(input.color || 'Washed Black').trim().slice(0, 40),
+      swatch: /^#[0-9a-fA-F]{6}$/.test(input.swatch || '') ? input.swatch : '#2b2d33',
+      accent: '#565963',
+      price: Number(input.price) || 120,
+      fabric: String(input.fabric || 'Heavyweight Cotton').trim().slice(0, 70),
+      fabricWeight: input.fabricWeight || 'heavy-structured',
+      intendedCut: input.intendedCut || (isUpper ? 'boxy-cropped' : 'wide-baggy'),
+      styleNotes: String(input.styleNotes || 'Custom user-configured garment with exact flat-lay measurements.').trim().slice(0, 220),
+      isFootwear: slot === 'footwear',
+      isAccessory: slot === 'accessory',
+      sizes
+    };
+
+    this.state.customGarments[id] = garment;
+
+    if (input.productPhotos || input.modelPhotos || input.modelStats) {
+      this.setGarmentRefs(id, {
+        productPhotos: input.productPhotos || [],
+        modelPhotos: input.modelPhotos || [],
+        modelStats: input.modelStats || {}
+      });
+    } else {
+      this.saveState();
+    }
+
+    return garment;
+  }
+}
+
+function isImageDataUrl(v) {
+  return typeof v === 'string' && v.startsWith('data:image/');
+}
+
+function sanitizeMeasurements(m = {}) {
+  const out = {};
+  for (const k of ['chestCm', 'shoulderCm', 'lengthCm', 'sleeveCm', 'waistCm', 'hipCm', 'inseamCm', 'legOpeningCm', 'riseCm']) {
+    const val = Number(m[k]);
+    if (Number.isFinite(val) && val > 0) out[k] = Math.round(val * 10) / 10;
+  }
+  return out;
+}
+
+function buildGradedSizes(slot, baseSize, m) {
+  const order = ['XS', 'S', 'M', 'L', 'XL', 'XXL'];
+  const baseIdx = Math.max(0, order.indexOf(baseSize));
+  const out = {};
+  for (let i = 0; i < order.length; i++) {
+    const step = i - baseIdx;
+    if (slot === 'top' || slot === 'outerwear') {
+      out[order[i]] = {
+        chestCm: Math.round(((m.chestCm || 118) + step * 6) * 10) / 10,
+        shoulderCm: Math.round(((m.shoulderCm || 52) + step * 2.2) * 10) / 10,
+        lengthCm: Math.round(((m.lengthCm || 58) + step * 2.5) * 10) / 10,
+        sleeveCm: Math.round(((m.sleeveCm || (slot === 'outerwear' ? 62 : 22)) + step * 1.5) * 10) / 10
+      };
+    } else {
+      out[order[i]] = {
+        waistCm: Math.round(((m.waistCm || 82) + step * 5) * 10) / 10,
+        hipCm: Math.round(((m.hipCm || 112) + step * 5.5) * 10) / 10,
+        inseamCm: Math.round(((m.inseamCm || 79) + step * 1.5) * 10) / 10,
+        legOpeningCm: Math.round(((m.legOpeningCm || 26) + step * 1) * 10) / 10,
+        riseCm: Math.round(((m.riseCm || 32) + step * 1) * 10) / 10
+      };
+    }
+  }
+  return out;
 }
 
 function capitalize(str = '') {

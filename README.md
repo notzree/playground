@@ -1,6 +1,6 @@
-# FITDROP — v1 MVP
+# FITDROP — v1 MVP (+ Path 1 3D Fit Blueprint & Multi-Context Calibration)
 
-A mobile-first fashion social PWA built around **weekly curated fashion packs**, **exact garment-to-body sizing telemetry**, **community Cop/Drop fit checks**, and a **pluggable frontier AI virtual try-on backend**.
+A mobile-first fashion social PWA built around **weekly curated fashion packs**, **parametric 3D fit blueprints & depth maps**, **owned-clothes in-context fit calibration**, **community Cop/Drop fit checks**, and a **pluggable frontier AI virtual try-on backend**.
 
 Zero npm dependencies — runs directly on **Node.js 22+**.
 
@@ -22,28 +22,29 @@ node --test tests/*.test.mjs
 
 ---
 
-## Key Features
+## Key Capabilities
 
-- **Weekly Fashion Drops (`Drops` tab):** Curated full-outfit packs with live drop countdown, personalized Fit Score per pack, Cop/Drop community voting, bookmarks, and discussion comments.
-- **Fit Studio & Exact Sizing Engine (`Fit Studio` tab):**
-  - Swap individual pieces across `Outerwear`, `Top`, `Bottom`, `Footwear`, and `Accessory`.
-  - Toggle sizes (`XS`–`XXL`, US shoe sizes) with real-time centimeter ease math (`Chest ease`, `Shoulder drop/side`, `Hem length`, `Waist ease`, `Inseam break`) and auto-recommended sizes.
-  - **S vs. XL Side-by-Side Split Compare** to visually decide whether to size up or cop.
-  - **Inspectable Exact-Sizing Prompt:** Translates real cm deltas into explicit drape instructions for frontier image models.
-- **Social Fit Check Feed (`Feed` tab):** Publish your try-on renders for the community to vote Cop or Drop, or tap **"Try On Me →"** on anyone's post to load their outfit scaled to *your* body.
-- **Digital Body Twin & Pluggable AI Engine (`Twin & AI` tab):**
-  - Upload a reference body photo + height/weight/build/fit preference (with anthropometric auto-estimator and manual cm fine-tuning).
-  - Switch between:
-    - **Demo Studio (Built-in, Free):** Parametric editorial silhouette that visibly expands/contracts shoulders, chest volume, coat length, and trouser stack based on real sizing math.
-    - **Google Gemini Image (`GEMINI_API_KEY`):** `gemini-2.5-flash-image` / `gemini-3-pro-image-preview` multi-reference try-on.
-    - **fal.ai (`FAL_KEY`):** `fal-ai/flux-pro/kontext/max`, `fal-ai/flux-2/edit`, or `fal-ai/fashn/tryon/v1.6`.
-    - **OpenAI GPT Image (`OPENAI_API_KEY`):** `gpt-image-1` / `gpt-image-1.5`.
+- **Path 1 3D Fit Blueprint & Depth Map (`public/fit3d.js`):**
+  - Interactive 360° rotatable 3D mannequin built directly from your body measurements (`height`, `chest`, `shoulders`, `waist`, `hips`, `inseam`) wearing parametric garment shells scaled to each piece's exact cm dimensions.
+  - Visually locks **cropped hems** (exposing the belt/waistband when a shirt is shorter than your torso), boxy chest volume, drop shoulders, coat lengths, and trouser ankle stack.
+  - Exports clean, HUD-free **3D Blueprint PNGs** (for Gemini Multi-Ref, FLUX Kontext Max Multi, and OpenAI `image[]` edits) and **Z-Buffer Depth Map PNGs** (for `fal-ai/flux-pro/v1/depth`).
+- **In-Context Fit Calibration ("Owned Clothes Fit Anchors"):**
+  - Upload photos of **yourself wearing clothes you already own** + their known dimensions (e.g., a 66cm tee).
+  - FITDROP calculates the exact cm delta against any target garment (e.g., *"-11cm shorter than your owned tee → hem must sit 11cm higher"*) and passes the owned-clothes photo right into the AI model's multimodal context.
+- **Rich Garment Visual Context & Custom Pieces:**
+  - Attach **flat-lay/product photos** + **on-human-model photos** (plus optional model height/weight/size) to any pack item, or click **`+ Custom`** in Fit Studio to drop in any real garment from Grailed/SSENSE with exact flat-lay cm measurements.
+  - Live **cm override sliders** (`Length`, `Chest`, `Shoulder`, `Inseam`, `Hem Opening`) and a **Jacket ON/OFF** toggle let you inspect cropped tops clearly in 3D before generating.
+- **Pluggable Frontier AI Providers (`src/providers/`):**
+  - **Google Gemini Image (`GEMINI_API_KEY`):** `gemini-3-pro-image-preview` (up to 14 refs — best for full multi-context!) and `gemini-2.5-flash-image` (fast, up to 4 priority refs).
+  - **fal.ai (`FAL_KEY`):** Auto-uploads local PNGs to `fal-cdn-v3` and supports `fal-ai/flux-pro/kontext/max/multi`, `fal-ai/flux-pro/v1/depth` (strict 3D depth lock), `fal-ai/flux-2/edit`, and `fal-ai/fashn/tryon/v1.6`.
+  - **OpenAI GPT Image (`OPENAI_API_KEY`):** `gpt-image-1.5` / `gpt-image-1` via multi-image `FormData` `image[]` edits.
+  - **Demo Studio (Built-in, Free):** Works immediately with zero API keys.
 
 ---
 
 ## Configuring Live AI Keys
 
-Either copy `.env.example` to `.env` and fill in any key, **or** paste your key directly in the app's **Twin & AI → Image Generation Engine** card (stored locally in gitignored `data/secrets.json`).
+Copy `.env.example` to `.env`, **or** paste your key directly in the app under **Twin & AI → Image Generation Engine** (stored locally in gitignored `data/secrets.json`).
 
 ```bash
 cp .env.example .env
