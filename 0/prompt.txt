@@ -1,0 +1,1 @@
+please also add in agents.md that entire is enabled, and to use it as needed, then commit + push
