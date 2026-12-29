@@ -1,0 +1,18 @@
+{
+  "name": "FITDROP — Weekly Fashion Drops & Exact-Size AI Try-On",
+  "short_name": "FITDROP",
+  "description": "Curated weekly fashion packs with exact garment-to-body sizing and hyper-realistic AI try-on.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#09090b",
+  "theme_color": "#09090b",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
