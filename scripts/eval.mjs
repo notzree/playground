@@ -1,21 +1,16 @@
 #!/usr/bin/env node
-// Repeatable Dual-Target Eval & Hill-Climbing CLI (Zero-Dependency Node 22)
-// Usage:
-//   node scripts/eval.mjs calibrate [--cross-vendor]
-//   node scripts/eval.mjs mesh <glbUrl> [--height 178] [--weight 79]
-//   node scripts/eval.mjs twin [--model ...] [--samples 1] [--skip-sam3d] [--cross-vendor] [--tag name]
-//   node scripts/eval.mjs tryon [--cases cropped-street,layered-luxury,tech-oversized] [--model ...] [--samples 1] [--cross-vendor] [--twin-run path] [--tag name]
-//   node scripts/eval.mjs compare <runA.json> <runB.json> [--cross-vendor]
 
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadDotEnv } from '../src/env.mjs';
 import { analyzeBodyMeshUrl } from '../src/eval/meshMetrics.mjs';
+import { fetchPublicEvalFixtures } from '../src/eval/publicDatasets.mjs';
 import {
   runCalibration,
   runTwinBenchmark,
   runTryOnBenchmark,
+  runDatasetBenchmark,
   compareSavedRuns
 } from '../src/eval/benchmarkSuite.mjs';
 
@@ -31,12 +26,77 @@ async function main() {
   if (!cmd || cmd === '--help' || cmd === '-h') {
     console.log([
       'FITDROP Dual-Target Eval CLI',
+      '  node scripts/eval.mjs fetch-fixtures [--fitvto-per-regime 2] [--viton-count 4] [--force]',
+      '  node scripts/eval.mjs dataset [--track all|fitvto|vitonhd] [--cases id1,id2] [--model bytedance/seedream/v5.5/edit] [--samples 1] [--cross-vendor] [--auto-repair] [--tag name]',
       '  node scripts/eval.mjs calibrate [--cross-vendor]',
       '  node scripts/eval.mjs mesh <glbUrl> [--height 178] [--weight 79]',
-      '  node scripts/eval.mjs twin [--model fal-ai/nano-banana-pro/edit] [--samples 1] [--skip-sam3d] [--cross-vendor] [--tag baseline]',
-      '  node scripts/eval.mjs tryon [--cases cropped-street,layered-luxury,tech-oversized] [--model ...] [--samples 1] [--cross-vendor] [--twin-run path] [--tag baseline]',
+      '  node scripts/eval.mjs twin [--model bytedance/seedream/v5.5/edit] [--samples 1] [--skip-sam3d] [--cross-vendor] [--tag baseline]',
+      '  node scripts/eval.mjs tryon [--cases cropped-street,layered-luxury,tech-oversized] [--model bytedance/seedream/v5.5/edit] [--samples 1] [--cross-vendor] [--twin-run path] [--tag baseline]',
       '  node scripts/eval.mjs compare <runA.json> <runB.json> [--cross-vendor]'
     ].join('\n'));
+    return;
+  }
+
+  if (cmd === 'fetch-fixtures') {
+    const res = await fetchPublicEvalFixtures(dataDir, {
+      fitvtoPerRegime: Number(flags['fitvto-per-regime']) || 2,
+      vitonCount: Number(flags['viton-count']) || 4,
+      force: Boolean(flags.force)
+    });
+    console.log('\n=== PUBLIC EVAL FIXTURES ===');
+    console.log(
+      `Manifest: ${res.manifestPath} | Reused: ${res.reused} | Total: ${res.manifest.counts.total} ` +
+      `(fitvto=${res.manifest.counts.fitvto}, vitonhd=${res.manifest.counts.vitonhd})`
+    );
+    for (const c of res.manifest.cases) {
+      console.log(`  [${c.track}] ${c.id.padEnd(24)} | ${c.regime.padEnd(12)} | ${c.label}`);
+    }
+    return;
+  }
+
+  if (cmd === 'dataset') {
+    const caseIds = flags.cases ? String(flags.cases).split(',').map((s) => s.trim()).filter(Boolean) : null;
+    const { summary, artifactPath } = await runDatasetBenchmark(dataDir, {
+      track: flags.track || 'all',
+      caseIds,
+      provider: flags.provider || 'fal',
+      model: flags.model || 'bytedance/seedream/v5.5/edit',
+      samples: Number(flags.samples) || 1,
+      crossVendor: Boolean(flags['cross-vendor']),
+      autoRepair: Boolean(flags['auto-repair']),
+      tag: flags.tag || 'dataset'
+    });
+    console.log('\n=== PUBLIC DATASET BENCHMARK (REAL GARMENTS + GROUND-TRUTH SIZING) ===');
+    console.log(
+      `Run: ${summary.runId} | Model: ${summary.model} | Track: ${summary.track} | Work: ${summary.totalWorkItems} | Errors: ${summary.errors}`
+    );
+    console.log(
+      `Composite: ${summary.compositeScore}/100 | Garment Transfer: ${summary.transferAvg5}/5 | ` +
+      `Fit/Sizing: ${summary.fitAvg5}/5 | Cost/Render: $${summary.costPerRenderUsd} | Quality/$: ${summary.qualityPerDollar}`
+    );
+    for (const [tName, tStats] of Object.entries(summary.byTrack || {})) {
+      console.log(`  Track [${tName}]: composite=${tStats.compositeScore}/100 | transfer=${tStats.transferAvg5}/5 | fit=${tStats.fitAvg5}/5 (n=${tStats.cases})`);
+    }
+    for (const [rName, rStats] of Object.entries(summary.byRegime || {})) {
+      console.log(`  Regime [${rName}]: composite=${rStats.compositeScore}/100 | fit=${rStats.fitAvg5}/5 (n=${rStats.cases})`);
+    }
+    for (const c of summary.caseResults) {
+      console.log(`  Case [${c.caseId}] (${c.regime}): median=${c.medianScore}/100 | transfer=${c.transferMedian5}/5 | fit=${c.fitMedian5}/5 | spread=${c.spread}`);
+      for (const r of c.sampleRuns) {
+        if (r.error) {
+          console.log(`    Sample #${r.sampleIndex} ERROR: ${r.error}`);
+          continue;
+        }
+        const s = r.eval.subscores;
+        console.log(
+          `    #${r.sampleIndex}: ${r.eval.totalScore}/100 | id=${s.identityAndPoseLock5} xfer=${s.garmentTransferFidelity5} ` +
+          `fit=${s.fitAndSizingAccuracy5} real=${s.photorealismAndNaturalism5} spec=${s.imageSpec10}/10 ` +
+          `| replaced=${r.eval.garmentReplaced} | refs=${r.refsUsed} | caps=${(r.eval.capsApplied || []).join(',') || 'none'} | ${r.durationMs}ms`
+        );
+        if (r.eval.defects?.length) console.log(`      Defects: ${r.eval.defects.slice(0, 3).join(' | ')}`);
+      }
+    }
+    console.log(`Artifact: ${artifactPath}`);
     return;
   }
 
@@ -94,7 +154,7 @@ async function main() {
 
   if (cmd === 'twin') {
     const { summary, artifactPath } = await runTwinBenchmark(dataDir, {
-      model: flags.model || 'fal-ai/nano-banana-pro/edit',
+      model: flags.model || 'bytedance/seedream/v5.5/edit',
       samples: Number(flags.samples) || 1,
       skipSam3d: Boolean(flags['skip-sam3d']),
       crossVendor: Boolean(flags['cross-vendor']),
@@ -144,7 +204,7 @@ async function main() {
     const { summary, artifactPath } = await runTryOnBenchmark(dataDir, {
       caseIds,
       provider: flags.provider || 'fal',
-      model: flags.model || 'fal-ai/nano-banana-pro/edit',
+      model: flags.model || 'bytedance/seedream/v5.5/edit',
       samples: Number(flags.samples) || 1,
       crossVendor: Boolean(flags['cross-vendor']),
       twinDataUrlOverride,

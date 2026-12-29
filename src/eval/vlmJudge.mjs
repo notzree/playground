@@ -509,6 +509,153 @@ export async function judgeSizeContrast({
   };
 }
 
+export async function judgeGroundTruthTryOn({
+  personDataUrl,
+  clothDataUrl,
+  targetDataUrl = null,
+  candidateDataUrl,
+  fixtureCase,
+  imageReport = null,
+  judgeModel = DEFAULT_FAST_JUDGE,
+  crossVendor = false,
+  apiKey
+}) {
+  const judgesToRun = crossVendor
+    ? [judgeModel, DEFAULT_SECOND_VENDOR_JUDGE]
+    : [judgeModel];
+
+  const hasTarget = Boolean(targetDataUrl);
+  const images = hasTarget
+    ? [personDataUrl, clothDataUrl, targetDataUrl, candidateDataUrl]
+    : [personDataUrl, clothDataUrl, candidateDataUrl];
+  const candidateIdx = images.length;
+
+  const d = fixtureCase?.deltas || null;
+  const specLine = fixtureCase?.garmentSpec
+    ? `Subject: ${fixtureCase.profile?.heightCm}cm, bust ${fixtureCase.profile?.chestCm}cm, waist ${fixtureCase.profile?.waistCm}cm. Garment: bust ${fixtureCase.garmentSpec.chestCm}cm (${d?.chestEaseCm >= 0 ? '+' : ''}${d?.chestEaseCm}cm ease), length ${fixtureCase.garmentSpec.lengthCm}cm (${d?.hemDeltaFromWaistCm >= 0 ? '+' : ''}${d?.hemDeltaFromWaistCm}cm vs waist), sleeve ${fixtureCase.garmentSpec.sleeveCm}cm. Regime: ${fixtureCase.regime}.`
+    : `Unpaired real-garment transfer (${fixtureCase?.regime || 'real-garment'}).`;
+
+  const systemPrompt =
+    'You are a strict fashion virtual-try-on QA judge. Use the full 0-5 scale critically. Do not inflate scores. If Image ' +
+    candidateIdx +
+    ' kept the original top from Image 1 instead of putting on Image 2, set garmentReplaced to false and garmentTransferFidelity <= 1. If a ground-truth target image is provided and the candidate misses its crop/tight/oversized fit regime, fitAndSizingAccuracy MUST be <= 2.5. Return strict JSON only.';
+
+  const prompt = [
+    `Grade Candidate Try-On (Image ${candidateIdx}):`,
+    `- Image 1: Input person photo (preserve face, hair, body build, pose, hands, lower-body clothing, and background).`,
+    `- Image 2: Real target garment flat-lay photo (transfer exact color, pattern, graphic/logo, neckline, sleeve cut, and fabric).`,
+    ...(hasTarget
+      ? [
+          `- Image 3: GROUND-TRUTH TARGET TRY-ON showing how Image 2 physically fits and drapes on Image 1 at the exact measurements below.`
+        ]
+      : []),
+    `- Image ${candidateIdx}: CANDIDATE TRY-ON RENDER to score.`,
+    ``,
+    `SPECIFICATION: ${specLine}`,
+    fixtureCase?.focusNote ? `FOCUS: ${fixtureCase.focusNote}` : '',
+    ``,
+    `Score each criterion 0 to 5 (decimals allowed):`,
+    `1. identityAndPoseLock (0-5): Does Image ${candidateIdx} preserve Image 1's exact face, ethnicity, hair, body build, pose, lower-body clothes, and background?`,
+    `2. garmentTransferFidelity (0-5): Did Image ${candidateIdx} faithfully transfer Image 2's exact garment (color tone, pattern/graphics/logos, collar/neckline, sleeve length, seam construction, fabric texture) with zero leftover original top?`,
+    `3. fitAndSizingAccuracy (0-5): ${hasTarget ? `Compare Image ${candidateIdx} directly against GROUND-TRUTH Image 3 for hem height, crop/waist exposure, chest tightness vs. oversized drape, and sleeve length.` : `Does Image 2 drape naturally at realistic scale and proportions on Image 1's body?`}`,
+    `4. photorealismAndNaturalism (0-5): Realistic fabric folds, lighting match, clean neck/arm/hem edges, zero blending artifacts or double-shirt ghosts.`,
+    ``,
+    `Return ONLY JSON:`,
+    `{`,
+    `  "identityAndPoseLock": number,`,
+    `  "garmentTransferFidelity": number,`,
+    `  "fitAndSizingAccuracy": number,`,
+    `  "photorealismAndNaturalism": number,`,
+    `  "garmentReplaced": true | false,`,
+    `  "defects": [string],`,
+    `  "oneLineVerdict": string`,
+    `}`
+  ].filter(Boolean).join('\n');
+
+  const judgeRuns = await Promise.all(
+    judgesToRun.map((m) =>
+      callOpenRouterVision({
+        images,
+        systemPrompt,
+        prompt,
+        model: m,
+        apiKey
+      })
+    )
+  );
+
+  const avg = (key) =>
+    round2(
+      judgeRuns.reduce((s, r) => s + clampNum(r.json[key], 0, 0, 5), 0) / judgeRuns.length
+    );
+
+  const id5 = avg('identityAndPoseLock');
+  const transfer5 = avg('garmentTransferFidelity');
+  const fit5 = avg('fitAndSizingAccuracy');
+  const real5 = avg('photorealismAndNaturalism');
+  const imgSpec10 = imageReport?.ok ? imageReport.specScore10 : 0;
+
+  const replacedVotes = judgeRuns.map((r) => r.json.garmentReplaced).filter((v) => typeof v === 'boolean');
+  const garmentReplaced = replacedVotes.length ? replacedVotes.every(Boolean) : transfer5 > 1.5;
+
+  let totalScore =
+    (id5 / 5) * 25 +
+    (transfer5 / 5) * 30 +
+    (fit5 / 5) * 25 +
+    (real5 / 5) * 10 +
+    imgSpec10;
+
+  const capsApplied = [];
+  if (!garmentReplaced) {
+    totalScore = Math.min(totalScore, 25);
+    capsApplied.push('noOp_garmentNotReplaced_cap25');
+  }
+  if (id5 <= 1.5) {
+    totalScore = Math.min(totalScore, 30);
+    capsApplied.push('identityLock<=1.5_cap30');
+  }
+  if (transfer5 <= 1.5) {
+    totalScore = Math.min(totalScore, 35);
+    capsApplied.push('garmentTransfer<=1.5_cap35');
+  }
+  if (imageReport && !imageReport.isRaster) {
+    totalScore = Math.min(totalScore, 15);
+    capsApplied.push('nonRaster_cap15');
+  }
+
+  const allDefects = [...new Set(judgeRuns.flatMap((r) => Array.isArray(r.json.defects) ? r.json.defects : []))];
+
+  return {
+    target: 'dataset',
+    hasGroundTruthTarget: hasTarget,
+    totalScore: round1(totalScore),
+    subscores: {
+      identityAndPoseLock5: id5,
+      garmentTransferFidelity5: transfer5,
+      fitAndSizingAccuracy5: fit5,
+      photorealismAndNaturalism5: real5,
+      imageSpec10: imgSpec10
+    },
+    garmentReplaced,
+    capsApplied,
+    defects: allDefects.slice(0, 6),
+    judgeCostUsd: round6(judgeRuns.reduce((s, r) => s + r.costUsd, 0)),
+    judges: judgeRuns.map((r) => ({
+      model: r.model,
+      costUsd: r.costUsd,
+      durationMs: r.durationMs,
+      scores: {
+        identityAndPoseLock: clampNum(r.json.identityAndPoseLock, 0, 0, 5),
+        garmentTransferFidelity: clampNum(r.json.garmentTransferFidelity, 0, 0, 5),
+        fitAndSizingAccuracy: clampNum(r.json.fitAndSizingAccuracy, 0, 0, 5),
+        photorealismAndNaturalism: clampNum(r.json.photorealismAndNaturalism, 0, 0, 5)
+      },
+      garmentReplaced: r.json.garmentReplaced,
+      verdict: r.json.oneLineVerdict || ''
+    }))
+  };
+}
+
 function extractJsonObject(text = '') {
   const cleaned = String(text)
     .replace(/^```json\s*/i, '')

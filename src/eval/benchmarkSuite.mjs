@@ -10,9 +10,11 @@ import { buildCanonicalStudioTwin, buildSam3DBodyMesh } from '../providers/twinB
 import { runTryOnGeneration, resolveApiKeys } from '../providers/index.mjs';
 import { inspectImageDataUrl } from './imageMetrics.mjs';
 import { analyzeBodyMeshUrl } from './meshMetrics.mjs';
+import { loadEvalFixtures, buildDatasetEvalInputs } from './publicDatasets.mjs';
 import {
   judgeTwin,
   judgeTryOn,
+  judgeGroundTruthTryOn,
   judgePairwiseBlinded,
   estimateGenerationCostUsd,
   DEFAULT_FAST_JUDGE,
@@ -63,15 +65,20 @@ export const TRYON_BENCHMARK_CASES = [
   }
 ];
 
+export function loadSavedKeys(dataDir) {
+  const secretsPath = join(dataDir, 'secrets.json');
+  const savedSecrets = existsSync(secretsPath) ? JSON.parse(readFileSync(secretsPath, 'utf8')) : {};
+  const keys = resolveApiKeys(savedSecrets);
+  return { savedSecrets, keys };
+}
+
 export function loadWorkspaceFixture(dataDir) {
   const storePath = join(dataDir, 'store.json');
-  const secretsPath = join(dataDir, 'secrets.json');
   if (!existsSync(storePath)) {
     throw new Error(`Missing workspace fixture store at ${storePath}`);
   }
   const store = JSON.parse(readFileSync(storePath, 'utf8'));
-  const savedSecrets = existsSync(secretsPath) ? JSON.parse(readFileSync(secretsPath, 'utf8')) : {};
-  const keys = resolveApiKeys(savedSecrets);
+  const { savedSecrets, keys } = loadSavedKeys(dataDir);
   return { store, savedSecrets, keys };
 }
 
@@ -304,16 +311,16 @@ export async function runTwinBenchmark(
   return { summary, artifactPath };
 }
 
-/**
- * Target 2 Benchmark: Run selected Try-On cases against a Studio Twin and score composition,
- * identity lock, cropped hem/sizing geometry, photorealism, and cost.
- */
+export function resolveSavedMeshAnalysis(digitalTwin) {
+  return digitalTwin?.sam3d?.meshAnalysis || digitalTwin?.meshAnalysis || null;
+}
+
 export async function runTryOnBenchmark(
   dataDir,
   {
     caseIds = null,
     provider = 'fal',
-    model = 'fal-ai/nano-banana-pro/edit',
+    model = 'bytedance/seedream/v5.5/edit',
     samples = 1,
     crossVendor = false,
     twinDataUrlOverride = null,
@@ -328,7 +335,7 @@ export async function runTryOnBenchmark(
   const profile = normalizeProfile(store.profile);
   const twinDataUrl = twinDataUrlOverride || store.digitalTwin?.canonicalTwinDataUrl || null;
   const visionProfile = visionProfileOverride || store.profile?.visionProfile || null;
-  const meshReport = meshReportOverride || store.digitalTwin?.meshAnalysis || null;
+  const meshReport = meshReportOverride || resolveSavedMeshAnalysis(store.digitalTwin);
 
   const selectedCases = caseIds?.length
     ? TRYON_BENCHMARK_CASES.filter((c) => caseIds.includes(c.id))
@@ -378,9 +385,17 @@ export async function runTryOnBenchmark(
           genCost += gen.repairPasses * estimateGenerationCostUsd(gen.model);
         }
 
+        const garmentRefDataUrls = Object.values(outfitReport.slots || {})
+          .flatMap((slotRep) => {
+            const refs = store.garmentRefs?.[slotRep.garment?.id];
+            return [...(refs?.productPhotos || []).slice(0, 1), ...(refs?.modelPhotos || []).slice(0, 1)];
+          })
+          .filter(Boolean);
+
         const evalRes = await judgeTryOn({
           facePhotoDataUrl: profile.facePhotoDataUrl,
           twinOrBodyDataUrl: twinDataUrl || profile.bodyPhotoDataUrl,
+          garmentRefDataUrls,
           candidateTryOnDataUrl: gen.imageDataUrl,
           outfitReport,
           caseSpec: c,
@@ -457,11 +472,178 @@ export async function runTryOnBenchmark(
   return { summary, artifactPath };
 }
 
+export async function runDatasetBenchmark(
+  dataDir,
+  {
+    track = 'all',
+    caseIds = null,
+    provider = 'fal',
+    model = 'bytedance/seedream/v5.5/edit',
+    samples = 1,
+    crossVendor = false,
+    autoRepair = false,
+    tag = 'dataset'
+  } = {}
+) {
+  const { savedSecrets, keys } = loadSavedKeys(dataDir);
+  if (provider === 'fal' && !keys.fal) throw new Error('FAL_KEY required for fal dataset benchmark.');
+
+  const fixtures = loadEvalFixtures(dataDir, { track, caseIds });
+  if (!fixtures.length) {
+    throw new Error(`No eval fixtures matched track=${track}${caseIds ? ` cases=${caseIds.join(',')}` : ''}.`);
+  }
+
+  const runId = `dataset-${sanitizeSlug(tag)}-${timestampSlug()}`;
+  const caseResults = [];
+  let errors = 0;
+  let totalGenCostUsd = 0;
+  let totalJudgeCostUsd = 0;
+
+  for (const fx of fixtures) {
+    const { outfitReport, garmentRefs } = buildDatasetEvalInputs(fx, fx.images);
+    const sampleRuns = [];
+
+    for (let s = 0; s < samples; s++) {
+      const t0 = Date.now();
+      try {
+        const gen = await runTryOnGeneration({
+          pack: { id: `eval-${fx.track}` },
+          outfitReport,
+          scenePreset: null,
+          poseStyle: 'fitcheck',
+          canonicalTwinDataUrl: fx.images.personDataUrl,
+          facePhotoDataUrl: null,
+          bodyPhotoDataUrl: fx.images.personDataUrl,
+          includeBlueprint3D: false,
+          includeOwnedAnchors: false,
+          garmentRefs,
+          provider,
+          model,
+          savedSecrets,
+          autoRepair,
+          singleGarmentPreservePose: true
+        });
+
+        const imgRep = inspectImageDataUrl(gen.imageDataUrl);
+        let genCost = estimateGenerationCostUsd(gen.model);
+        if (gen.repairPasses) {
+          genCost += gen.repairPasses * estimateGenerationCostUsd(gen.model);
+        }
+
+        const evalRes = await judgeGroundTruthTryOn({
+          personDataUrl: fx.images.personDataUrl,
+          clothDataUrl: fx.images.clothDataUrl,
+          targetDataUrl: fx.images.targetDataUrl,
+          candidateDataUrl: gen.imageDataUrl,
+          fixtureCase: fx,
+          imageReport: imgRep,
+          crossVendor,
+          apiKey: keys.fal
+        });
+
+        totalGenCostUsd += genCost;
+        totalJudgeCostUsd += evalRes.judgeCostUsd;
+
+        sampleRuns.push({
+          sampleIndex: s + 1,
+          model: gen.model,
+          refsUsed: gen.refsUsed,
+          repairPasses: gen.repairPasses || 0,
+          durationMs: Date.now() - t0,
+          genCostUsd: round4(genCost),
+          judgeCostUsd: evalRes.judgeCostUsd,
+          imageReport: imgRep,
+          eval: evalRes,
+          imageDataUrl: gen.imageDataUrl
+        });
+      } catch (err) {
+        errors += 1;
+        sampleRuns.push({
+          sampleIndex: s + 1,
+          error: err.message,
+          durationMs: Date.now() - t0
+        });
+      }
+    }
+
+    const cScores = sampleRuns.filter((r) => r.eval).map((r) => r.eval.totalScore);
+    const transferScores = sampleRuns.filter((r) => r.eval).map((r) => r.eval.subscores.garmentTransferFidelity5);
+    const fitScores = sampleRuns.filter((r) => r.eval).map((r) => r.eval.subscores.fitAndSizingAccuracy5);
+
+    caseResults.push({
+      caseId: fx.id,
+      track: fx.track,
+      regime: fx.regime,
+      label: fx.label,
+      hasGroundTruthTarget: Boolean(fx.images.targetDataUrl),
+      medianScore: round1(median(cScores)),
+      meanScore: round1(mean(cScores)),
+      transferMedian5: round2(median(transferScores)),
+      fitMedian5: round2(median(fitScores)),
+      spread: cScores.length >= 2 ? round1(Math.max(...cScores) - Math.min(...cScores)) : 0,
+      sampleRuns
+    });
+  }
+
+  const completedCases = caseResults.filter((c) => Number.isFinite(c.medianScore) && c.medianScore > 0);
+  const byTrack = {};
+  for (const tName of ['fitvto', 'vitonhd']) {
+    const sub = completedCases.filter((c) => c.track === tName);
+    if (!sub.length) continue;
+    byTrack[tName] = {
+      cases: sub.length,
+      compositeScore: round1(mean(sub.map((c) => c.medianScore))),
+      transferAvg5: round2(mean(sub.map((c) => c.transferMedian5))),
+      fitAvg5: round2(mean(sub.map((c) => c.fitMedian5)))
+    };
+  }
+
+  const byRegime = {};
+  for (const rName of [...new Set(completedCases.map((c) => c.regime))]) {
+    const sub = completedCases.filter((c) => c.regime === rName);
+    byRegime[rName] = {
+      cases: sub.length,
+      compositeScore: round1(mean(sub.map((c) => c.medianScore))),
+      fitAvg5: round2(mean(sub.map((c) => c.fitMedian5)))
+    };
+  }
+
+  const totalRuns = fixtures.length * samples;
+  const costPerRenderUsd = round4((totalGenCostUsd + totalJudgeCostUsd) / Math.max(1, totalRuns));
+  const compositeScore = round1(mean(completedCases.map((c) => c.medianScore)));
+
+  const summary = {
+    runId,
+    target: 'dataset',
+    tag,
+    track,
+    provider,
+    model,
+    casesRun: fixtures.map((f) => f.id),
+    samplesPerCase: samples,
+    totalWorkItems: totalRuns,
+    errors,
+    compositeScore,
+    transferAvg5: round2(mean(completedCases.map((c) => c.transferMedian5))),
+    fitAvg5: round2(mean(completedCases.map((c) => c.fitMedian5))),
+    byTrack,
+    byRegime,
+    totalGenCostUsd: round4(totalGenCostUsd),
+    totalJudgeCostUsd: round6(totalJudgeCostUsd),
+    costPerRenderUsd,
+    qualityPerDollar: costPerRenderUsd > 0 ? round1(compositeScore / costPerRenderUsd) : compositeScore,
+    createdAt: new Date().toISOString(),
+    caseResults
+  };
+
+  const artifactPath = saveRunArtifact(dataDir, runId, summary);
+  return { summary, artifactPath };
+}
+
 /**
  * Blinded Swapped-Order A/B Comparison between two saved eval run JSON artifacts.
  */
 export async function compareSavedRuns(dataDir, pathA, pathB, { crossVendor = true } = {}) {
-  const { store, keys } = loadWorkspaceFixture(dataDir);
   const runA = JSON.parse(readFileSync(pathA, 'utf8'));
   const runB = JSON.parse(readFileSync(pathB, 'utf8'));
 
@@ -469,10 +651,13 @@ export async function compareSavedRuns(dataDir, pathA, pathB, { crossVendor = tr
     throw new Error(`Cannot compare different targets: ${runA.target} vs ${runB.target}`);
   }
 
+  const { keys } = loadSavedKeys(dataDir);
+  const store = runA.target === 'dataset' ? null : loadWorkspaceFixture(dataDir).store;
+
   const judgeModels = crossVendor
     ? [DEFAULT_FAST_JUDGE, DEFAULT_SECOND_VENDOR_JUDGE]
     : [DEFAULT_FAST_JUDGE];
-  const profile = normalizeProfile(store.profile);
+  const profile = store ? normalizeProfile(store.profile) : null;
   const comparisons = [];
   let totalCostUsd = 0;
 
@@ -491,6 +676,30 @@ export async function compareSavedRuns(dataDir, pathA, pathB, { crossVendor = tr
     });
     totalCostUsd += cmp.costUsd;
     comparisons.push({ id: 'studio-twin', ...cmp });
+  } else if (runA.target === 'dataset') {
+    const fixturesById = new Map(loadEvalFixtures(dataDir, { track: 'all' }).map((f) => [f.id, f]));
+    for (const cA of runA.caseResults || []) {
+      const cB = (runB.caseResults || []).find((x) => x.caseId === cA.caseId);
+      if (!cB) continue;
+      const imgA = cA.sampleRuns?.find((r) => r.imageDataUrl)?.imageDataUrl;
+      const imgB = cB.sampleRuns?.find((r) => r.imageDataUrl)?.imageDataUrl;
+      if (!imgA || !imgB) continue;
+      const fx = fixturesById.get(cA.caseId);
+      const refImgs = fx
+        ? [fx.images.personDataUrl, fx.images.clothDataUrl, fx.images.targetDataUrl].filter(Boolean)
+        : [];
+      const cmp = await judgePairwiseBlinded({
+        targetType: 'dataset-tryon',
+        referenceImages: refImgs,
+        imageA: imgA,
+        imageB: imgB,
+        rubricContext: `${cA.label}\n${fx?.focusNote || ''}${fx?.images?.targetDataUrl ? '\nReference Image 3 is the exact ground-truth sizing target.' : ''}`,
+        judgeModels,
+        apiKey: keys.fal
+      });
+      totalCostUsd += cmp.costUsd;
+      comparisons.push({ id: cA.caseId, ...cmp });
+    }
   } else {
     for (const cA of runA.caseResults || []) {
       const cB = (runB.caseResults || []).find((x) => x.caseId === cA.caseId);

@@ -589,7 +589,8 @@ export function compileTryOnPrompt({
   hasUserPhoto = false,
   hasCanonicalTwin = false,
   hasFaceCloseUp = false,
-  hasBlueprint3D = false
+  hasBlueprint3D = false,
+  singleGarmentPreservePose = false
 }) {
   const p = outfitReport.profileSummary;
   const lm = resolveBodyLandmarks(bodyLandmarks);
@@ -626,6 +627,11 @@ export function compileTryOnPrompt({
       geometryLocks.push(
         `CRITICAL CROP ENFORCEMENT (${slot.toUpperCase()}): The ${r.garment.name} is a ${r.deltas.garmentLengthCm}cm menswear boxy crop (${Math.abs(r.deltas.hemDeltaFromWaistCm)}cm shorter than a standard tee). DO NOT lengthen it over the hips — its crisp horizontal hem MUST stop cleanly at the top edge of the trouser waistband/belt so the entire belt, waistband, and top button remain completely uncovered and visible.`,
         `CRITICAL CROP & BASE-TWIN HEM OVERRIDE (${slot.toUpperCase()}): Image 1's base studio shirt is TOO LONG and hangs down over the hips — DO NOT inherit its hem length. Lift and shorten the ${r.garment.name} hem upward to ~${hemPct}% from crown (above the ${lm.beltHipLinePct}% hip/belt line) so its crisp boxy horizontal hem stops cleanly right at the upper edge of the trouser waistband and belt, leaving the full belt buckle, waistband, and trouser front fly unmistakably uncovered and visible.`
+      );
+    }
+    if ((slot === 'top' || slot === 'outerwear') && r.deltas?.chestEaseCm != null && r.deltas.chestEaseCm <= 2) {
+      geometryLocks.push(
+        `TIGHT FIT LOCK (${slot.toUpperCase()}): The ${r.garment.name} has ${r.deltas.chestEaseCm}cm chest ease — render it snugly fitted and taut across the chest and torso with realistic tension creases, NOT loose or baggy.`
       );
     }
     if (
@@ -678,12 +684,30 @@ export function compileTryOnPrompt({
       ? `Straight-on relaxed fit-check stance facing camera cleanly so garment lengths, shoulder drop, and trouser break are easy to compare.`
       : `Natural candid editorial street-fashion stance (subtle relaxed weight shift or slight 3/4 turn, relaxed shoulders, one hand loosely by side or casually near pocket — NOT a stiff mugshot posture).`;
 
-  return [
-    hasCanonicalTwin
+  const openingInstruction = singleGarmentPreservePose
+    ? `Edit [IMAGE 1] to dress this EXACT person in the target garment shown in the product reference image while STRICTLY preserving their exact face, hair, skin tone, body build, pose, hands, framing, lower-body clothing, footwear, and background. COMPLETELY REPLACE their original top with the exact garment from the product reference image (matching color, print, graphics, neckline, sleeves, fabric texture, and exact fit measurements below).`
+    : hasCanonicalTwin
       ? `Generate a single hyper-realistic 2:3 full-body fashion photograph of the EXACT person shown in the Canonical Studio Twin and Close-Up Face reference images. STRICTLY preserve their exact ethnicity, facial structure, eyes, nose, mouth, hairstyle, glasses (if worn), skin tone, and real body proportions — DO NOT alter their identity or distort their true build. COMPLETELY REPLACE their neutral base studio clothing with the complete configured outfit below.`
       : hasUserPhoto
         ? `Generate a single hyper-realistic 2:3 full-body fashion photograph of the EXACT person in the reference image(s). STRICTLY preserve their exact ethnicity, facial features, hairstyle, skin tone, and real body build — DO NOT substitute a generic model face or distort their body. COMPLETELY REPLACE all original clothing (remove any hats, phones, gym shorts, or background clutter) and dress them head-to-toe in the configured outfit below.`
-        : `Generate a single hyper-realistic 2:3 full-body editorial fashion photograph of a ${heightFt}'${heightIn}" (${p.heightCm}cm, ${p.weightKg}kg, ${p.build} build) person wearing the complete configured outfit below.`,
+        : `Generate a single hyper-realistic 2:3 full-body editorial fashion photograph of a ${heightFt}'${heightIn}" (${p.heightCm}cm, ${p.weightKg}kg, ${p.build} build) person wearing the complete configured outfit below.`;
+
+  const sceneBlock = singleGarmentPreservePose
+    ? [
+        `PRESERVE POSE, FRAMING & BACKGROUND:`,
+        `- Keep the exact pose, camera distance, lighting, background, and unswapped lower-body clothing from Image 1.`,
+        `- Authentic fabric weave, natural creases, gravity folds, and camera grain. Zero AI plastic skin.`
+      ]
+    : [
+        `POSE, SCENE & PHOTOGRAPHY DIRECTION:`,
+        `- ${poseDirection}`,
+        `- ${scenePreset?.prompt || 'Full-body street style editorial photograph in natural overcast daylight.'}`,
+        `- Full head-to-toe 2:3 vertical framing showing footwear and trouser hem break clearly.`,
+        `- Authentic fabric weave, natural creases, gravity folds, and camera grain. Zero AI plastic skin.`
+      ];
+
+  return [
+    openingInstruction,
     ``,
     ...(hasFaceCloseUp || visionProfile?.identitySummary
       ? [
@@ -720,11 +744,7 @@ export function compileTryOnPrompt({
     `COMPLETE TARGET OUTFIT (REPLACE ALL BASE CLOTHING COMPLETELY — ZERO SHIRTLESS TORSO OR LEFTOVER SHORTS):`,
     ...garmentLines,
     ``,
-    `POSE, SCENE & PHOTOGRAPHY DIRECTION:`,
-    `- ${poseDirection}`,
-    `- ${scenePreset?.prompt || 'Full-body street style editorial photograph in natural overcast daylight.'}`,
-    `- Full head-to-toe 2:3 vertical framing showing footwear and trouser hem break clearly.`,
-    `- Authentic fabric weave, natural creases, gravity folds, and camera grain. Zero AI plastic skin.`
+    ...sceneBlock
   ].join('\n');
 }
 

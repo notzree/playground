@@ -98,17 +98,19 @@ export function buildReferenceManifest({
   ownedAnchors = [],
   outfitReport,
   garmentRefs = {},
-  adHocGarmentPhoto = null
+  adHocGarmentPhoto = null,
+  singleGarmentPreservePose = false
 }) {
   const manifest = [];
 
-  // 1. Canonical Photorealistic Studio Twin (best full-body canvas!) OR raw body photo fallback
   if (isRasterDataUrl(canonicalTwinDataUrl)) {
     manifest.push({
       role: 'CANONICAL_TWIN',
-      label: 'Studio Twin',
+      label: singleGarmentPreservePose ? 'Target Subject' : 'Studio Twin',
       dataUrl: canonicalTwinDataUrl,
-      description: 'Clean head-to-toe studio photograph of the exact user. Preserve their exact face, ethnicity, hairstyle, skin tone, and athletic body build, and COMPLETELY REPLACE their neutral base white tee / dark pants with the target outfit.'
+      description: singleGarmentPreservePose
+        ? 'Target subject photo. Preserve exact face, hair, body build, pose, lower-body clothing, and background; replace ONLY their upper-body garment with the product reference garment.'
+        : 'Clean head-to-toe studio photograph of the exact user. Preserve their exact face, ethnicity, hairstyle, skin tone, and athletic body build, and COMPLETELY REPLACE their neutral base white tee / dark pants with the target outfit.'
     });
   } else if (isRasterDataUrl(bodyPhotoDataUrl)) {
     manifest.push({
@@ -232,7 +234,8 @@ export async function runTryOnGeneration({
   model,
   savedSecrets = {},
   sizeBadge,
-  autoRepair = true
+  autoRepair = true,
+  singleGarmentPreservePose = false
 }) {
   const startedAt = Date.now();
   const effectiveBody = bodyPhotoDataUrl || userPhotoDataUrl;
@@ -247,7 +250,8 @@ export async function runTryOnGeneration({
     ownedAnchors,
     outfitReport,
     garmentRefs,
-    adHocGarmentPhoto: garmentPhotoDataUrl
+    adHocGarmentPhoto: garmentPhotoDataUrl,
+    singleGarmentPreservePose
   });
 
   const prompt = compileTryOnPrompt({
@@ -261,7 +265,8 @@ export async function runTryOnGeneration({
     hasUserPhoto: Boolean(canonicalTwinDataUrl || facePhotoDataUrl || effectiveBody),
     hasCanonicalTwin: Boolean(canonicalTwinDataUrl),
     hasFaceCloseUp: Boolean(facePhotoDataUrl),
-    hasBlueprint3D: Boolean(includeBlueprint3D && blueprintPngDataUrl)
+    hasBlueprint3D: Boolean(includeBlueprint3D && blueprintPngDataUrl),
+    singleGarmentPreservePose
   });
 
   const keys = resolveApiKeys(savedSecrets);
