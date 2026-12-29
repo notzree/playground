@@ -43,9 +43,16 @@ const MIME_TYPES = {
 
 const MAX_BODY_BYTES = 28 * 1024 * 1024;
 
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization'
+};
+
 function sendJson(res, status, data) {
   const body = JSON.stringify(data);
   res.writeHead(status, {
+    ...CORS_HEADERS,
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store'
   });
@@ -114,6 +121,11 @@ export function createAppServer({ publicDir, dataDir }) {
       const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
       const pathname = url.pathname;
       const method = req.method || 'GET';
+
+      if (method === 'OPTIONS') {
+        res.writeHead(204, CORS_HEADERS);
+        return res.end();
+      }
 
       // === HEALTH & BOOTSTRAP ===
       if (pathname === '/api/health' && method === 'GET') {
@@ -316,6 +328,11 @@ export function createAppServer({ publicDir, dataDir }) {
         return sendJson(res, 200, { digitalTwin, textured3d });
       }
 
+      if (pathname === '/api/twin' && method === 'DELETE') {
+        const digitalTwin = store.clearDigitalTwin();
+        return sendJson(res, 200, { ok: true, digitalTwin });
+      }
+
       // === OWNED CLOTHES FIT ANCHORS (IN-CONTEXT LEARNING) ===
       if (pathname === '/api/anchors' && method === 'POST') {
         const body = await readJsonBody(req);
@@ -439,6 +456,13 @@ export function createAppServer({ publicDir, dataDir }) {
           evaluation: outfitReport,
           fallbackReason: result.fallbackReason
         });
+      }
+
+      const renderDelMatch = pathname.match(/^\/api\/renders\/([^/]+)$/);
+      if (renderDelMatch && method === 'DELETE') {
+        const removed = store.removeRender(decodeURIComponent(renderDelMatch[1]));
+        if (!removed) return sendJson(res, 404, { error: 'Render not found' });
+        return sendJson(res, 200, { ok: true, renders: store.state.renders });
       }
 
       // === SIDE-BY-SIDE SIZE COMPARE ===

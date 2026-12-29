@@ -228,6 +228,18 @@ export class FitDropStore {
     return this.state.digitalTwin;
   }
 
+  clearDigitalTwin() {
+    this.state.digitalTwin = {
+      canonicalTwinDataUrl: null,
+      canonicalTwinModel: null,
+      sam3d: null,
+      textured3d: null,
+      builtAt: null
+    };
+    this.saveState();
+    return this.state.digitalTwin;
+  }
+
   updateProviderSettings({ provider, model, geminiApiKey, falApiKey, openaiApiKey }) {
     if (provider) this.state.providerSettings.provider = provider;
     if (model) this.state.providerSettings.model = model;
@@ -299,6 +311,16 @@ export class FitDropStore {
     }
     this.saveState();
     return entry;
+  }
+
+  removeRender(renderId) {
+    const before = this.state.renders.length;
+    this.state.renders = this.state.renders.filter((r) => r.id !== renderId);
+    if (this.state.renders.length !== before) {
+      this.saveState();
+      return true;
+    }
+    return false;
   }
 
   publishFeedPost({ renderId, caption }) {

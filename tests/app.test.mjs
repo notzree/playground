@@ -409,6 +409,25 @@ test('HTTP API supports dual Face+Body onboarding, Canonical Studio Twin, face-l
     assert.ok(roles.includes('GARMENT_ON_MODEL'));
     assert.ok(roles.includes('OWNED_ANCHOR'));
     assert.equal(roles.includes('BLUEPRINT_3D'), false, 'Low-poly clay blueprint must NOT be sent to RGB models by default');
+
+    const optRes = await fetch(`${base}/api/bootstrap`, { method: 'OPTIONS' });
+    assert.equal(optRes.status, 204);
+    assert.equal(optRes.headers.get('access-control-allow-origin'), '*');
+
+    const onboardRes = await fetch(`${base}/api/profile`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ onboardingCompleted: true })
+    });
+    assert.equal((await onboardRes.json()).profile.onboardingCompleted, true);
+
+    const delRenderRes = await fetch(`${base}/api/renders/${gen.render.id}`, { method: 'DELETE' });
+    assert.equal(delRenderRes.status, 200);
+    assert.equal((await delRenderRes.json()).renders.length, 0);
+
+    const delTwinRes = await fetch(`${base}/api/twin`, { method: 'DELETE' });
+    assert.equal(delTwinRes.status, 200);
+    assert.equal((await delTwinRes.json()).digitalTwin.canonicalTwinDataUrl, null);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     rmSync(tmpDataDir, { recursive: true, force: true });

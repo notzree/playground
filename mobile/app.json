@@ -1,0 +1,46 @@
+{
+  "expo": {
+    "name": "PLAYGROUND",
+    "slug": "playground-fashion",
+    "scheme": "playground",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "backgroundColor": "#FFFFFF",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "app.playground.fashion",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Capture a clear face or full-body photo so Playground can render weekly drops on your real body.",
+        "NSPhotoLibraryUsageDescription": "Select reference photos from your library to build your virtual try-on profile."
+      }
+    },
+    "android": {
+      "package": "app.playground.fashion",
+      "adaptiveIcon": {
+        "backgroundColor": "#0B0B0B"
+      },
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.READ_MEDIA_IMAGES"
+      ]
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Select reference photos from your library to render curated drops on your real body.",
+          "cameraPermission": "Take a face or full-body photo for accurate virtual try-on."
+        }
+      ]
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}
