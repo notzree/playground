@@ -50,6 +50,17 @@ test('Stage-1 Twin prompt and Stage-2 try-on prompt enforce face lock, crop line
   assert.match(twinPrompt, /IMAGE 1 · FACE & HEAD IDENTITY/);
   assert.match(twinPrompt, /IMAGE 2 · REAL BODY PHYSIQUE/);
   assert.match(twinPrompt, /180cm/);
+  assert.doesNotMatch(twinPrompt, /slim-fit|slim-fitting|slim tailored/i);
+
+  const enrichedTwinPrompt = compileCanonicalTwinPrompt(profile, {
+    identitySummary: 'East Asian man in late 20s with warm light-olive skin',
+    eyewearAndHair: 'thin silver wire-rim rectangular glasses, medium-length side-parted black hair',
+    physiqueSummary: 'Athletic broad-shouldered 180cm build',
+    upperBodyDetail: 'broad rounded deltoids, full chest, defined upper arms, moderate V-taper',
+    proportionNotes: 'Balanced torso-to-leg ratio'
+  });
+  assert.match(enrichedTwinPrompt, /thin silver wire-rim rectangular glasses/);
+  assert.match(enrichedTwinPrompt, /broad rounded deltoids, full chest/);
 
   const ownedAnchors = [
     {
@@ -105,7 +116,95 @@ test('vision body analyzer falls back cleanly to neutral estimates when no API k
   });
   assert.equal(res.source, 'fallback');
   assert.equal(res.inferredBuild, 'average');
+  assert.equal(res.eyewearAndHair, '');
+  assert.equal(res.upperBodyDetail, '');
   assert.ok(res.measurements.waistCm > 60);
+});
+
+test('vision analyzer falls back from gemini-3-flash-preview to claude-haiku-4.5 on non-OK HTTP and serializes structured detail errors', async () => {
+  const origFetch = globalThis.fetch;
+  const requestedModels = [];
+
+  try {
+    // 1. Primary returns 422 with structured detail array -> fallback succeeds
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes('storage/upload/initiate')) {
+        return new Response(
+          JSON.stringify({ upload_url: 'https://upload.example.test/put', file_url: 'https://cdn.example.test/img.png' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (u === 'https://upload.example.test/put') {
+        return new Response('', { status: 200 });
+      }
+      if (u.includes('openrouter/router/vision')) {
+        const body = JSON.parse(init.body);
+        requestedModels.push(body.model);
+        if (body.model === 'google/gemini-3-flash-preview') {
+          return new Response(
+            JSON.stringify({ detail: [{ loc: ['body', 'model'], msg: 'model unavailable', type: 'value_error' }] }),
+            { status: 422, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            output: JSON.stringify({
+              identitySummary: 'South Asian man with warm tan skin',
+              eyewearAndHair: 'matte black round acetate frames, short tapered black hair',
+              physiqueSummary: 'Solid athletic build with broad shoulders',
+              upperBodyDetail: 'wide deltoids, full pectorals, muscular upper arms, natural waist',
+              proportionNotes: 'Proportional legs and torso',
+              shortBadge: 'Broad athletic frame',
+              inferredBuild: 'athletic',
+              legsVisible: true,
+              photoTip: '',
+              measurements: { chestCm: 102, shoulderCm: 47, waistCm: 81, hipCm: 97, inseamCm: 80 }
+            })
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      throw new Error(`Unexpected fetch URL: ${u}`);
+    };
+
+    const okRes = await analyzeUserBodyAndIdentity({
+      facePhotoDataUrl: TINY_PNG,
+      bodyPhotoDataUrl: TINY_PNG,
+      heightCm: 178,
+      weightKg: 78,
+      savedSecrets: { falApiKey: 'test-fal-key' }
+    });
+    assert.deepEqual(requestedModels, ['google/gemini-3-flash-preview', 'anthropic/claude-haiku-4.5']);
+    assert.equal(okRes.source, 'vlm');
+    assert.equal(okRes.eyewearAndHair, 'matte black round acetate frames, short tapered black hair');
+    assert.equal(okRes.upperBodyDetail, 'wide deltoids, full pectorals, muscular upper arms, natural waist');
+
+    // 2. Both fal vision models return 422 with structured detail array -> clean JSON error string
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes('openrouter/router/vision')) {
+        return new Response(
+          JSON.stringify({ detail: [{ loc: ['body', 'model'], msg: 'retired model', type: 'value_error' }] }),
+          { status: 422, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      throw new Error(`Unexpected fetch URL: ${u}`);
+    };
+
+    const errRes = await analyzeUserBodyAndIdentity({
+      facePhotoDataUrl: TINY_PNG,
+      bodyPhotoDataUrl: TINY_PNG,
+      heightCm: 178,
+      weightKg: 78,
+      savedSecrets: { falApiKey: 'test-fal-key' }
+    });
+    assert.equal(errRes.source, 'fallback');
+    assert.doesNotMatch(errRes.error, /\[object Object\]/);
+    assert.match(errRes.error, /retired model/);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
 
 test('HTTP API supports dual Face+Body onboarding, Canonical Studio Twin, face-locked manifest without clay pollution, and custom garments', async () => {

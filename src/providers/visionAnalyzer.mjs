@@ -4,12 +4,25 @@
 //  2. Garment category, cut/crop proportion, fabric & estimated size chart from 1-2 garment photos
 //  3. Owned-clothes fit calibration notes & dimensions from a photo of the user in clothes they own
 //
-// Runs seamlessly via existing FAL_KEY (fal.run/openrouter/router/vision -> google/gemini-2.5-flash),
+// Runs seamlessly via existing FAL_KEY (fal.run/openrouter/router/vision -> google/gemini-3-flash-preview, fallback anthropic/claude-haiku-4.5),
 // with automatic fallback to direct GEMINI_API_KEY or OPENAI_API_KEY.
 
 import { uploadDataUrlToFal, parseDataUrl } from './liveProviders.mjs';
 import { resolveApiKeys } from './index.mjs';
 import { estimateBodyMeasurements } from '../sizingEngine.mjs';
+
+const FAL_VISION_MODELS = ['google/gemini-3-flash-preview', 'anthropic/claude-haiku-4.5'];
+
+function formatApiError(data, fallbackMessage) {
+  const raw = data?.detail ?? data?.error?.message ?? data?.error ?? data?.message;
+  if (raw == null || raw === '') return fallbackMessage;
+  if (typeof raw === 'string') return raw;
+  try {
+    return JSON.stringify(raw);
+  } catch {
+    return fallbackMessage;
+  }
+}
 
 /**
  * Call a Vision-Language Model with 1+ image data URLs and parse strict JSON output.
@@ -28,25 +41,33 @@ async function callVisionJson({ imageDataUrls = [], systemPrompt, prompt, savedS
     const urls = await Promise.all(
       validImages.map((img, i) => uploadDataUrlToFal(img, keys.fal, `vlm-${i}`))
     );
-    const res = await fetch('https://fal.run/openrouter/router/vision', {
-      method: 'POST',
-      headers: {
-        Authorization: `Key ${keys.fal}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        model: 'google/gemini-2.5-flash',
-        system_prompt: systemPrompt,
-        prompt,
-        image_urls: urls
-      }),
-      signal: AbortSignal.timeout(45_000)
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data?.detail || data?.message || `fal VLM returned HTTP ${res.status}`);
+    let lastError = null;
+    for (const model of FAL_VISION_MODELS) {
+      const res = await fetch('https://fal.run/openrouter/router/vision', {
+        method: 'POST',
+        headers: {
+          Authorization: `Key ${keys.fal}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          model,
+          system_prompt: systemPrompt,
+          prompt,
+          image_urls: urls
+        }),
+        signal: AbortSignal.timeout(45_000)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        rawText = data?.output || data?.text || data?.response || '';
+        lastError = null;
+        break;
+      }
+      lastError = new Error(formatApiError(data, `fal VLM (${model}) returned HTTP ${res.status}`));
     }
-    rawText = data?.output || data?.text || data?.response || '';
+    if (lastError) {
+      throw lastError;
+    }
   }
   // Route 2: Direct Google Gemini API
   else if (keys.gemini) {
@@ -71,7 +92,7 @@ async function callVisionJson({ imageDataUrls = [], systemPrompt, prompt, savedS
     );
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data?.error?.message || `Gemini VLM returned HTTP ${res.status}`);
+      throw new Error(formatApiError(data, `Gemini VLM returned HTTP ${res.status}`));
     }
     rawText = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('\n') || '';
   }
@@ -99,7 +120,7 @@ async function callVisionJson({ imageDataUrls = [], systemPrompt, prompt, savedS
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data?.error?.message || `OpenAI VLM returned HTTP ${res.status}`);
+      throw new Error(formatApiError(data, `OpenAI VLM returned HTTP ${res.status}`));
     }
     rawText = data?.choices?.[0]?.message?.content || '';
   } else {
@@ -149,7 +170,9 @@ export async function analyzeUserBodyAndIdentity({
     `Return ONLY a JSON object matching this exact schema:`,
     `{`,
     `  "identitySummary": "concise 1-sentence facial/hair/ethnicity/glasses/skin-tone description for 1-to-1 identity lock",`,
+    `  "eyewearAndHair": "exact glasses frame shape, bridge, rim thickness, and material/color (or 'none' if no glasses in Image 1), plus exact hair cut, part, color, and volume from Image 1",`,
     `  "physiqueSummary": "concise 1-2 sentence objective description of their real body build, leanness/fullness, shoulder-to-waist shape, and limb proportions",`,
+    `  "upperBodyDetail": "concrete observed deltoid breadth, chest/pectoral fullness, arm muscularity, waist taper, and body-fat look from Image 2 (strictly objective, never biased toward skinny or bulky)",`,
     `  "proportionNotes": "concise note on their real observed head-to-shoulder scale and torso-to-leg balance (or estimated proportionally from height if legs are not visible)",`,
     `  "shortBadge": "3-5 word consumer badge accurately describing their observed build",`,
     `  "inferredBuild": "lean" | "athletic" | "average" | "broad" | "curvy",`,
@@ -171,7 +194,9 @@ export async function analyzeUserBodyAndIdentity({
     return {
       source: 'vlm',
       identitySummary: String(parsed.identitySummary || '').trim(),
+      eyewearAndHair: String(parsed.eyewearAndHair || '').trim(),
       physiqueSummary: String(parsed.physiqueSummary || '').trim(),
+      upperBodyDetail: String(parsed.upperBodyDetail || '').trim(),
       proportionNotes: String(parsed.proportionNotes || '').trim(),
       shortBadge: String(parsed.shortBadge || 'Proportions inferred').trim(),
       inferredBuild: ['lean', 'athletic', 'average', 'broad', 'curvy'].includes(parsed.inferredBuild)
@@ -193,7 +218,9 @@ export async function analyzeUserBodyAndIdentity({
       source: 'fallback',
       error: err.message === 'NO_VLM_KEY' ? null : err.message,
       identitySummary: '',
+      eyewearAndHair: '',
       physiqueSummary: `Natural ${heightCm}cm, ${weightKg}kg physique matching the user's reference photo without artificial slimming or bulking.`,
+      upperBodyDetail: '',
       proportionNotes: `Natural real-world proportions consistent with a ${heightCm}cm, ${weightKg}kg frame.`,
       shortBadge: 'Auto-estimated proportions',
       inferredBuild: 'average',

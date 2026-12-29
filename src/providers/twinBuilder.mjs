@@ -22,9 +22,17 @@ export function compileCanonicalTwinPrompt(profile, visionAnalysis = null) {
     ? `EXACT INFERRED FACIAL IDENTITY: ${visionAnalysis.identitySummary}`
     : `Strictly preserve the exact ethnicity, facial structure, eyes, nose, mouth, jawline, hair, glasses (if worn in Image 1), and skin tone from Image 1.`;
 
+  const eyewearAndHairLine = visionAnalysis?.eyewearAndHair
+    ? `- [EYEWEAR & HAIR LOCK]: ${visionAnalysis.eyewearAndHair}`
+    : null;
+
   const physiqueLine = visionAnalysis?.physiqueSummary
     ? `EXACT INFERRED PHYSIQUE: ${visionAnalysis.physiqueSummary}`
     : `Strictly preserve their real body build and proportions matching ${h}cm (${ft}'${inch}") and ${w}kg directly from Image 2.`;
+
+  const upperBodyLine = visionAnalysis?.upperBodyDetail
+    ? `- [UPPER-BODY ANATOMY FROM IMAGE 2]: ${visionAnalysis.upperBodyDetail}`
+    : null;
 
   const proportionLine = visionAnalysis?.proportionNotes
     ? `OBSERVED PROPORTIONS: ${visionAnalysis.proportionNotes}`
@@ -35,16 +43,18 @@ export function compileCanonicalTwinPrompt(profile, visionAnalysis = null) {
     ``,
     `REFERENCE ROLES:`,
     `- [IMAGE 1 · FACE & HEAD IDENTITY]: ${identityLine} Remove any hat/cap or phone if present in Image 2.`,
+    ...(eyewearAndHairLine ? [eyewearAndHairLine] : []),
     `- [IMAGE 2 · REAL BODY PHYSIQUE]: ${physiqueLine}`,
+    ...(upperBodyLine ? [upperBodyLine] : []),
     ``,
     `TRUE-TO-LIFE PROPORTIONS (NO IDEALIZATION OR DISTORTION):`,
     `- ${proportionLine}`,
-    `- Match their actual body build, waist/chest width, and limb proportions faithfully from Image 2 — do NOT artificially elongate, slim down, or bulk up their real body.`,
+    `- Match their actual body build, shoulder width, chest fullness, arm volume, waist width, and limb proportions faithfully from Image 2 — do NOT artificially elongate, slim down, or bulk up their real body.`,
     `- Full head-to-toe 2:3 vertical framing with breathing room above head and below sneakers, shot from waist-level on an 85mm full-frame lens so perspective never squashes or stretches the legs.`,
     ``,
     `CLEAN STUDIO POSE & BASE ATTIRE:`,
     `- Relaxed, natural upright standing stance facing camera, shoulders relaxed, arms hanging naturally at sides with empty hands (NO phone, NO mirror, NO cap).`,
-    `- Wearing simple, slim-fitting neutral base studio clothes ONLY: a clean slim-fit white cotton crewneck t-shirt ending right at the waistband, slim tailored dark charcoal trousers (showing natural leg length and taper), and minimal clean white low-top sneakers.`,
+    `- Wearing simple, anatomy-faithful neutral base studio clothes ONLY: a well-fitted matte white cotton crewneck t-shirt ending right at the waistband that follows the exact chest fullness, shoulder breadth, upper-arm musculature, and waist taper from Image 2 without narrowing the frame, clean straight-tapered dark charcoal trousers showing true leg length and natural stance for ${h}cm, and minimal clean white low-top sneakers.`,
     `- Matte light-gray studio seamless wall, soft diffused even studio lighting, true DSLR photo realism, zero CGI gloss.`
   ].join('\n');
 }
