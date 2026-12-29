@@ -58,7 +58,9 @@ export function normalizeProfile(profile = {}) {
       ? profile.fitPreference
       : profile.fitPreference === 'relaxed' ? 'oversized' : 'regular',
     shoeSizeUS: String(profile.shoeSizeUS || '10'),
-    photoDataUrl: profile.photoDataUrl || null,
+    facePhotoDataUrl: profile.facePhotoDataUrl || null,
+    bodyPhotoDataUrl: profile.bodyPhotoDataUrl || profile.photoDataUrl || null,
+    photoDataUrl: profile.bodyPhotoDataUrl || profile.photoDataUrl || null,
     heightCm: round1(Number(profile.heightCm) || est.heightCm),
     weightKg: round1(Number(profile.weightKg) || est.weightKg),
     build: profile.build || est.build,
@@ -547,6 +549,8 @@ export function compileTryOnPrompt({
   scenePreset,
   referenceManifest = [],
   hasUserPhoto = false,
+  hasCanonicalTwin = false,
+  hasFaceCloseUp = false,
   hasBlueprint3D = false
 }) {
   const p = outfitReport.profileSummary;
@@ -573,28 +577,36 @@ export function compileTryOnPrompt({
   for (const [slot, r] of Object.entries(outfitReport.slots || {})) {
     if (r.isCropped) {
       cropEnforcement.push(
-        `CRITICAL CROP ENFORCEMENT (${slot.toUpperCase()}): The ${r.garment.name} is ${r.deltas.garmentLengthCm}cm long (${Math.abs(r.deltas.hemDeltaFromWaistCm)}cm ABOVE the user's natural waist/belt line). DO NOT lengthen it to standard shirt length — strictly follow the elevated crop hem shown in the 3D Fit Blueprint so the trouser waistband / belt line is visibly exposed.`
+        `CRITICAL CROP ENFORCEMENT (${slot.toUpperCase()}): The ${r.garment.name} is ${r.deltas.garmentLengthCm}cm long (${Math.abs(r.deltas.hemDeltaFromWaistCm)}cm ABOVE the user's natural waist/belt line). DO NOT lengthen it to standard shirt length — the hem must sit cleanly above/at the trouser waistband so the belt/waistline stays visibly exposed.`
       );
     }
   }
 
   return [
-    hasUserPhoto
-      ? `Generate a single hyper-realistic full-body fashion photograph of the EXACT person in the User Identity reference image (strictly preserve their face, hairstyle, skin tone, build, and identity) wearing the complete configured outfit below.`
-      : `Generate a single hyper-realistic full-body editorial fashion photograph of a ${heightFt}'${heightIn}" (${p.heightCm}cm, ${p.weightKg}kg, ${p.build} build) person wearing the complete configured outfit below.`,
+    hasCanonicalTwin
+      ? `Generate a single hyper-realistic full-body fashion photograph of the EXACT person shown in the Canonical Studio Twin and Close-Up Face reference images. STRICTLY preserve their exact ethnicity, facial structure, eyes, nose, mouth, hairstyle, skin tone, and athletic body proportions — DO NOT change their face, age, or ethnicity under any circumstance. COMPLETELY REPLACE their neutral base studio clothing with the complete configured outfit below.`
+      : hasUserPhoto
+        ? `Generate a single hyper-realistic full-body fashion photograph of the EXACT person in the reference image(s). STRICTLY preserve their exact ethnicity, facial features, hairstyle, skin tone, and body build — DO NOT substitute a generic model face. COMPLETELY REPLACE all original clothing (remove any hats, phones, gym shorts, or background clutter from the reference photo) and dress them head-to-toe in the configured outfit below.`
+        : `Generate a single hyper-realistic full-body editorial fashion photograph of a ${heightFt}'${heightIn}" (${p.heightCm}cm, ${p.weightKg}kg, ${p.build} build) person wearing the complete configured outfit below.`,
     ``,
+    ...(hasFaceCloseUp
+      ? [
+          `NON-NEGOTIABLE IDENTITY LOCK:`,
+          `- Match the user's face 1-to-1 to the Close-Up Face reference image (same eye shape, nose bridge, lips, jawline, hair, and skin tone). No hat, no phone in hand, natural confident gaze.`,
+          ``
+        ]
+      : []),
     ...(refLines.length ? [`ATTACHED REFERENCE IMAGES (USE EACH FOR ITS EXACT ROLE):`, ...refLines, ``] : []),
     ...(hasBlueprint3D
       ? [
-          `STRICT 3D PROPORTION & SILHOUETTE LOCK:`,
-          `- Treat the attached 3D Parametric Fit Blueprint as the EXACT geometric ground truth for garment length, crop line, shoulder drop width, torso boxy volume, sleeve termination, and trouser leg opening / ankle stack.`,
-          `- Convert the 3D clay/shaded proportions into a 100% real photograph — keep ZERO 3D/CGI artifacts, ZERO mannequin textures, and ZERO text labels, while strictly preserving every garment boundary and hem line.`,
+          `3D DEPTH/PROPORTION STRUCTURE LOCK:`,
+          `- Follow the attached structural depth/silhouette geometry strictly for hem heights and boxy drape, rendered 100% as a real photograph with zero CGI/mannequin artifacts.`,
           ``
         ]
       : []),
     ...cropEnforcement,
     ...(cropEnforcement.length ? [``] : []),
-    `SUBJECT PROPORTIONS:`,
+    `SUBJECT PROPORTIONS (anchor garment length & volume to this real frame):`,
     `- Height: ${p.heightCm}cm (${heightFt}'${heightIn}"), Weight: ${p.weightKg}kg, Build: ${p.build}`,
     `- Body Measurements: Chest ${p.chestCm}cm, Shoulders ${p.shoulderCm}cm, Waist ${p.waistCm}cm, Hips ${p.hipCm}cm, Inseam ${p.inseamCm}cm, Torso-to-Waist ${p.torsoLengthCm}cm`,
     ``,
@@ -602,16 +614,16 @@ export function compileTryOnPrompt({
       ? [
           `IN-CONTEXT FIT CALIBRATION (COMPARED TO USER'S OWNED CLOTHES PHOTOS):`,
           ...calibrationLines,
-          `- Use the user's owned-clothes anchor photo(s) to calibrate how real fabric lengths sit on their exact torso/legs, then apply the exact centimeter deltas above.`,
+          `- Use the user's owned-clothes anchor photo(s) to calibrate how real garment lengths sit on their exact torso/legs, then apply the exact centimeter deltas above.`,
           ``
         ]
       : []),
-    `EXACT GARMENTS & PHYSICAL DRAPE (DO NOT auto-tailor away crop, tightness, or boxy oversize):`,
+    `COMPLETE TARGET OUTFIT (REPLACE ALL BASE CLOTHING COMPLETELY — ZERO SHIRTLESS TORSO OR LEFTOVER SHORTS):`,
     ...garmentLines,
     ``,
     `SCENE & PHOTOGRAPHY DIRECTION:`,
     `- ${scenePreset?.prompt || 'Full-body street style editorial photograph in natural overcast daylight.'}`,
-    `- Full head-to-toe framing showing footwear and trouser hem break clearly.`,
+    `- Full head-to-toe framing showing footwear and trouser hem break clearly, hands relaxed naturally (no phone).`,
     `- Authentic fabric weave, natural creases, gravity folds, and camera grain. Zero AI plastic skin.`
   ].join('\n');
 }

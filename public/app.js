@@ -1,4 +1,4 @@
-// FITDROP v1 MVP + Path 1 3D Parametric Blueprint & In-Context Owned-Clothes Calibration
+// FITDROP v1 MVP — Two-Stage Digital Twin (Canonical Studio Twin + Meta SAM 3D Body) -> Face-Locked Garment Projection
 import {
   buildParametricFitScene,
   render3DSceneToCanvas,
@@ -14,33 +14,46 @@ const state = {
   garments: {},
   garmentRefs: {},
   ownedAnchors: [],
+  digitalTwin: {
+    canonicalTwinDataUrl: null,
+    canonicalTwinModel: null,
+    sam3d: null,
+    textured3d: null,
+    builtAt: null
+  },
   packs: [],
   profile: null,
   feedPosts: [],
   renders: [],
   providerStatus: null,
 
+  // Twin Builder busy states
+  twinBusy: {
+    canonical: false,
+    sam3d: false,
+    trellis: false,
+    selectedTwinModel: 'fal-ai/nano-banana-pro/edit'
+  },
+
   // Fit Studio working state
   studio: {
     packId: null,
     configuredItems: {},
     sizes: {},
-    disabledSlots: [], // e.g. ['outerwear'] to clearly inspect a cropped tee!
-    measurementOverrides: {}, // e.g. { top: { lengthCm: 54, chestCm: 122 } }
+    disabledSlots: [],
+    measurementOverrides: {},
     activeSlot: 'top',
     sceneId: 'soho-daylight',
-    stageMode: 'blueprint', // 'blueprint' | 'depth' | 'render' | 'compare'
-    yawRad: 0.14,
+    stageMode: 'render', // 'render' | 'twin' | 'sam3d' | 'compare' | 'blueprint'
+    yawRad: 0.12,
     show3DGuides: true,
-    includeBlueprint3D: true,
+    useCanonicalTwin: true,
+    includeBlueprint3D: false, // IMPORTANT: OFF by default so clay never pollutes photoreal faces/shoulders!
     includeOwnedAnchors: true,
     evaluation: null,
     currentRender: null,
     compareResult: null,
-    compareSizeA: 'S',
-    compareSizeB: 'XL',
-    isGenerating: false,
-    lastFallbackReason: null
+    isGenerating: false
   }
 };
 
@@ -63,7 +76,7 @@ function showToast(msg) {
   el.textContent = msg;
   el.classList.remove('hidden');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.add('hidden'), 3400);
+  toastTimer = setTimeout(() => el.classList.add('hidden'), 3600);
 }
 
 function esc(str = '') {
@@ -103,16 +116,24 @@ async function init() {
     state.garments = data.garments;
     state.garmentRefs = data.garmentRefs || {};
     state.ownedAnchors = data.ownedAnchors || [];
+    state.digitalTwin = data.digitalTwin || state.digitalTwin;
     state.packs = data.packs;
     state.profile = data.profile;
     state.feedPosts = data.feedPosts;
     state.renders = data.renders;
     state.providerStatus = data.providerStatus;
 
+    // If user already had fal configured with legacy FLUX Kontext, suggest Nano Banana Pro seamlessly
+    if (
+      state.providerStatus?.activeProvider === 'fal' &&
+      state.providerStatus?.activeModel === 'fal-ai/flux-pro/kontext/max/multi'
+    ) {
+      state.providerStatus.activeModel = 'fal-ai/nano-banana-pro/edit';
+    }
+
     updateHeaderProviderChip();
     startCountdownTicker();
 
-    // Pre-load first pack into Fit Studio (with cropped boxy tee ready to inspect!)
     await loadPackIntoStudio(state.packs[0].id);
     renderAll();
   } catch (err) {
@@ -153,7 +174,7 @@ function switchTab(tabName) {
     panel.classList.toggle('active', panel.dataset.tab === tabName);
   });
   document.getElementById('mainViewport').scrollTo({ top: 0, behavior: 'instant' });
-  if (tabName === 'studio') {
+  if (tabName === 'studio' && state.studio.stageMode === 'blueprint') {
     requestAnimationFrame(() => drawStudio3DCanvas());
   }
 }
@@ -162,7 +183,14 @@ function updateHeaderProviderChip() {
   const ps = state.providerStatus;
   if (!ps) return;
   const active = ps.providers.find((p) => p.id === ps.activeProvider);
-  const label = active ? active.name.replace(' (Instant)', '') : 'Demo Studio';
+  let label = active ? active.name.split(' (')[0] : 'Demo Studio';
+  if (ps.activeProvider === 'fal' && ps.activeModel) {
+    if (ps.activeModel.includes('nano-banana')) label = 'fal · Nano Banana';
+    else if (ps.activeModel.includes('seedream')) label = 'fal · Seedream 5.5';
+    else if (ps.activeModel.includes('kolors')) label = 'fal · Kling VTON';
+    else if (ps.activeModel.includes('fashn')) label = 'fal · FASHN v1.6';
+    else label = 'fal · FLUX';
+  }
   document.getElementById('providerQuickLabel').textContent = label;
   const dot = document.getElementById('providerDot');
   dot.classList.toggle('live', ps.activeProvider !== 'demo' && active?.hasKey);
@@ -202,8 +230,9 @@ function renderAll() {
 function renderDropsTab() {
   const root = document.getElementById('tab-drops');
   const p = state.profile;
+  const hasTwin = Boolean(state.digitalTwin?.canonicalTwinDataUrl);
   const bodySummary = p
-    ? `${cmToFeetInches(p.heightCm)} · ${p.weightKg}kg · ${p.fitPreference} fit`
+    ? `${cmToFeetInches(p.heightCm)} · ${p.weightKg}kg · ${hasTwin ? 'Twin Ready' : 'Setup Twin'}`
     : 'Configure body twin';
 
   const cardsHtml = state.packs.map((pack) => {
@@ -269,7 +298,7 @@ function renderDropsTab() {
           </div>
 
           <button class="btn btn-primary btn-full" data-open-studio="${pack.id}">
-            Open 3D Fit Blueprint & AI Try-On →
+            Try On This Pack On My Twin →
           </button>
         </div>
       </article>
@@ -283,7 +312,7 @@ function renderDropsTab() {
           <div class="section-eyebrow">WEEKLY CURATED PACKS</div>
           <h1 class="section-title">Drop 052 // Winter Archive</h1>
         </div>
-        <span class="pill cyan mono">${esc(bodySummary)}</span>
+        <span class="pill ${hasTwin ? 'lime' : 'warn'} mono" style="cursor:pointer;" id="bannerTwinPill">${esc(bodySummary)}</span>
       </div>
       <div class="countdown-row">
         <div class="countdown-box"><strong id="cdDays">04</strong><span>Days</span></div>
@@ -294,6 +323,8 @@ function renderDropsTab() {
     </div>
     ${cardsHtml}
   `;
+
+  document.getElementById('bannerTwinPill')?.addEventListener('click', () => switchTab('profile'));
 
   root.querySelectorAll('[data-pack-vote]').forEach((btn) => {
     btn.addEventListener('click', async () => {
@@ -322,7 +353,7 @@ function renderDropsTab() {
 }
 
 // =========================================================================
-// TAB 2: FIT STUDIO (3D BLUEPRINT + DEPTH MAP + MULTI-CONTEXT AI TRY-ON)
+// TAB 2: FIT STUDIO (STAGE 2 — FACE-LOCKED GARMENT PROJECTION)
 // =========================================================================
 async function loadPackIntoStudio(packId, { configuredItems, sizes, sceneId } = {}) {
   const pack = state.packs.find((p) => p.id === packId) || state.packs[0];
@@ -334,9 +365,12 @@ async function loadPackIntoStudio(packId, { configuredItems, sizes, sceneId } = 
   state.studio.disabledSlots = [];
   state.studio.measurementOverrides = {};
   state.studio.sceneId = sceneId || pack.defaultScene || 'soho-daylight';
-  state.studio.stageMode = 'blueprint';
+  state.studio.stageMode = state.studio.currentRender
+    ? 'render'
+    : state.digitalTwin?.canonicalTwinDataUrl
+      ? 'twin'
+      : 'render';
   state.studio.compareResult = null;
-  state.studio.lastFallbackReason = null;
 
   await evaluateStudioSizing();
   renderStudioTab();
@@ -362,14 +396,13 @@ function drawStudio3DCanvas() {
   const canvas = document.getElementById('fit3dCanvas');
   const s = state.studio;
   if (!canvas || !state.profile || !s.evaluation) return;
-  const mode = s.stageMode === 'depth' ? 'depth' : 'blueprint';
   const scene = buildParametricFitScene({ profile: state.profile, evaluation: s.evaluation });
   const topSlot = s.evaluation.slots.top;
 
   render3DSceneToCanvas(canvas, scene, {
     yawRad: s.yawRad,
-    mode,
-    showGuides: s.show3DGuides && mode === 'blueprint',
+    mode: 'blueprint',
+    showGuides: s.show3DGuides,
     topIsCropped: Boolean(topSlot?.isCropped),
     cropDeltaCm: Math.abs(topSlot?.deltas?.hemDeltaFromWaistCm || 0),
     outerSize: s.evaluation.slots.outerwear?.selectedSize || '',
@@ -378,20 +411,29 @@ function drawStudio3DCanvas() {
   });
 }
 
-async function generateStudioTryOn({ forceProvider = null } = {}) {
+async function generateStudioTryOn({ forceProvider = null, forceModel = null } = {}) {
   const s = state.studio;
   s.isGenerating = true;
   renderStudioTab();
 
   try {
-    // Export clean front-facing 3D Blueprint PNG & Z-Buffer Depth Map PNG (zero HUD text!)
-    const { blueprintPngDataUrl, depthMapPngDataUrl } = exportClean3DGuides({
-      profile: state.profile,
-      evaluation: s.evaluation,
-      yawRad: 0.08 // subtle natural front angle
-    });
-
     const provider = forceProvider || state.providerStatus?.activeProvider || 'demo';
+    const model = forceModel || state.providerStatus?.activeModel;
+
+    // Only export depth/blueprint PNG if user explicitly picked FLUX Depth or opted in
+    let blueprintPngDataUrl = null;
+    let depthMapPngDataUrl = null;
+    const needsDepth = Boolean(model && model.includes('depth'));
+    if (s.includeBlueprint3D || needsDepth) {
+      const guides = exportClean3DGuides({
+        profile: state.profile,
+        evaluation: s.evaluation,
+        yawRad: 0.08
+      });
+      blueprintPngDataUrl = guides.blueprintPngDataUrl;
+      depthMapPngDataUrl = guides.depthMapPngDataUrl;
+    }
+
     const data = await api('/api/tryon/generate', {
       method: 'POST',
       body: JSON.stringify({
@@ -402,6 +444,8 @@ async function generateStudioTryOn({ forceProvider = null } = {}) {
         measurementOverrides: s.measurementOverrides,
         sceneId: s.sceneId,
         provider,
+        model,
+        useCanonicalTwin: s.useCanonicalTwin,
         blueprintPngDataUrl,
         depthMapPngDataUrl,
         includeBlueprint3D: s.includeBlueprint3D,
@@ -411,14 +455,13 @@ async function generateStudioTryOn({ forceProvider = null } = {}) {
 
     s.currentRender = data.render;
     s.evaluation = data.evaluation;
-    s.lastFallbackReason = data.fallbackReason || null;
     s.stageMode = 'render';
 
     state.renders.unshift(data.render);
     if (data.fallbackReason) {
       showToast(data.fallbackReason);
     } else {
-      showToast(`Generated via ${data.render.provider.toUpperCase()} (${data.render.refsUsed || 0} refs · ${(data.render.durationMs / 1000).toFixed(1)}s)`);
+      showToast(`Rendered via ${data.render.model} (${data.render.refsUsed || 0} refs · ${(data.render.durationMs / 1000).toFixed(1)}s)`);
     }
     renderProfileTab();
   } catch (err) {
@@ -433,37 +476,11 @@ async function runSizeComparison(slot, sizeA, sizeB) {
   const s = state.studio;
   s.isGenerating = true;
   s.stageMode = 'compare';
-  s.compareSizeA = sizeA;
-  s.compareSizeB = sizeB;
   renderStudioTab();
 
   try {
-    // Evaluate & export clean 3D Blueprints + Depth Maps for BOTH Size A and Size B!
-    const [evalARes, evalBRes] = await Promise.all([
-      api('/api/sizing/evaluate', {
-        method: 'POST',
-        body: JSON.stringify({
-          packId: s.packId,
-          configuredItems: s.configuredItems,
-          sizes: { ...s.sizes, [slot]: sizeA },
-          disabledSlots: s.disabledSlots
-        })
-      }),
-      api('/api/sizing/evaluate', {
-        method: 'POST',
-        body: JSON.stringify({
-          packId: s.packId,
-          configuredItems: s.configuredItems,
-          sizes: { ...s.sizes, [slot]: sizeB },
-          disabledSlots: s.disabledSlots
-        })
-      })
-    ]);
-
-    const guidesA = exportClean3DGuides({ profile: state.profile, evaluation: evalARes.evaluation, yawRad: 0.08 });
-    const guidesB = exportClean3DGuides({ profile: state.profile, evaluation: evalBRes.evaluation, yawRad: 0.08 });
-
     const provider = state.providerStatus?.activeProvider || 'demo';
+    const model = state.providerStatus?.activeModel;
     const data = await api('/api/tryon/compare', {
       method: 'POST',
       body: JSON.stringify({
@@ -476,18 +493,16 @@ async function runSizeComparison(slot, sizeA, sizeB) {
         sizeB,
         sceneId: s.sceneId,
         provider,
-        blueprintAPngDataUrl: guidesA.blueprintPngDataUrl,
-        depthMapAPngDataUrl: guidesA.depthMapPngDataUrl,
-        blueprintBPngDataUrl: guidesB.blueprintPngDataUrl,
-        depthMapBPngDataUrl: guidesB.depthMapPngDataUrl,
-        includeBlueprint3D: s.includeBlueprint3D,
+        model,
+        useCanonicalTwin: s.useCanonicalTwin,
+        includeBlueprint3D: false,
         includeOwnedAnchors: s.includeOwnedAnchors
       })
     });
     s.compareResult = data;
     showToast(`Comparing ${slot.toUpperCase()} Size ${sizeA} vs ${sizeB}`);
   } catch (err) {
-    s.stageMode = 'blueprint';
+    s.stageMode = 'render';
     showToast(`Compare failed: ${err.message}`);
   } finally {
     s.isGenerating = false;
@@ -497,7 +512,6 @@ async function runSizeComparison(slot, sizeA, sizeB) {
 
 function getSlotGarmentOptions(pack, slot) {
   const ids = [...(pack.slots[slot] || [])];
-  // Also include any user-created custom garments matching this slot!
   for (const g of Object.values(state.garments)) {
     if (g.isCustom && g.slot === slot && !ids.includes(g.id)) {
       ids.unshift(g.id);
@@ -527,6 +541,12 @@ function renderStudioTab() {
     return;
   }
 
+  const twin = state.digitalTwin || {};
+  const hasCanonicalTwin = Boolean(twin.canonicalTwinDataUrl);
+  const hasFacePhoto = Boolean(state.profile?.facePhotoDataUrl);
+  const hasSam3D = Boolean(twin.sam3d?.glbUrl || twin.sam3d?.visualizationDataUrl);
+  const hasTextured3D = Boolean(twin.textured3d?.glbUrl);
+
   const outerwearOff = s.disabledSlots.includes('outerwear');
   const activeSlotDisabled = s.disabledSlots.includes(s.activeSlot);
   const slotReport = s.evaluation.slots[s.activeSlot] || null;
@@ -539,26 +559,68 @@ function renderStudioTab() {
   };
 
   const slotOptions = getSlotGarmentOptions(pack, s.activeSlot);
-  const activeProviderName = state.providerStatus?.providers.find((p) => p.id === state.providerStatus.activeProvider)?.name || 'Demo Studio';
   const totalGarmentRefCount = countTotalGarmentRefs(s.configuredItems, s.disabledSlots);
   const anchorPhotoCount = (state.ownedAnchors || []).filter((a) => a.photoDataUrl).length;
-
   const isSizableApparel = slotReport && !slotReport.garment.isFootwear && !slotReport.garment.isAccessory;
   const sizeChoices = slotReport?.garment?.isFootwear ? state.shoeSizes : state.sizes;
-
   const matchingCalibrations = (s.evaluation.calibrations || []).filter((c) => c.targetSlot === s.activeSlot);
 
-  // Stage Content based on stageMode
+  const ps = state.providerStatus;
+  const isFalActive = ps?.activeProvider === 'fal';
+  const falModelsQuick = [
+    { id: 'fal-ai/nano-banana-pro/edit', short: 'Nano Banana Pro ★' },
+    { id: 'bytedance/seedream/v5.5/edit', short: 'Seedream 5.5' },
+    { id: 'fal-ai/kling/v1-5/kolors-virtual-try-on', short: 'Kling VTON' },
+    { id: 'fal-ai/fashn/tryon/v1.6', short: 'FASHN v1.6' },
+    { id: 'fal-ai/flux-2/edit', short: 'FLUX.2' }
+  ];
+
+  // Stage Content
   let stageContentHtml = '';
-  if (s.stageMode === 'blueprint' || s.stageMode === 'depth') {
+  if (s.stageMode === 'twin') {
+    stageContentHtml = `
+      <div class="stage-single">
+        <div class="stage-overlay-top">
+          <span class="pill lime mono">STAGE 1 · CANONICAL STUDIO TWIN</span>
+          ${twin.canonicalTwinModel ? `<span class="pill mono">${esc(twin.canonicalTwinModel.split('/').slice(-2).join('/'))}</span>` : ''}
+        </div>
+        ${hasCanonicalTwin
+          ? `<img src="${twin.canonicalTwinDataUrl}" alt="Canonical Studio Twin" />`
+          : `<div style="padding:26px;text-align:center;display:flex;flex-direction:column;gap:10px;align-items:center;">
+              <div style="font-weight:800;font-size:15px;">Build Your Photoreal Studio Twin First</div>
+              <div class="muted" style="font-size:12px;">Upload 1 clear face close-up + 1 body photo in <strong>Twin & AI</strong> so every try-on preserves your exact face & physique with zero gym clutter.</div>
+              <button class="btn btn-primary btn-sm" id="stageGoTwinBtn">Go to Twin Builder →</button>
+            </div>`}
+      </div>
+    `;
+  } else if (s.stageMode === 'sam3d') {
+    const glbSrc = twin.textured3d?.glbUrl || twin.sam3d?.glbUrl || null;
+    stageContentHtml = `
+      <div class="stage-single" style="flex-direction:column;">
+        <div class="stage-overlay-top">
+          <span class="pill cyan mono">${hasTextured3D ? 'TRELLIS 2 TEXTURED 3D' : hasSam3D ? 'META SAM 3D BODY (MHR · 70 KP)' : 'REAL 3D BODY MESH'}</span>
+          ${glbSrc ? `<a href="${esc(glbSrc)}" target="_blank" rel="noopener" class="pill mono" style="pointer-events:auto;text-decoration:none;">↓ GLB</a>` : ''}
+        </div>
+        ${glbSrc
+          ? `<model-viewer src="${esc(glbSrc)}" camera-controls auto-rotate shadow-intensity="1" exposure="1.05" alt="Your Real 3D Body Mesh"></model-viewer>`
+          : twin.sam3d?.visualizationDataUrl
+            ? `<img src="${twin.sam3d.visualizationDataUrl}" alt="SAM 3D Body Reconstruction" />`
+            : `<div style="padding:26px;text-align:center;display:flex;flex-direction:column;gap:10px;align-items:center;">
+                <div style="font-weight:800;font-size:15px;">Meta SAM 3D Body Not Run Yet</div>
+                <div class="muted" style="font-size:12px;">Reconstruct a real anatomical 3D body mesh (70 keypoints, MHR rig, ~$0.02 on fal.ai) in <strong>Twin & AI</strong>—no low-poly Roblox look.</div>
+                <button class="btn btn-primary btn-sm" id="stageRunSamBtn">Run Meta SAM 3D Body →</button>
+              </div>`}
+      </div>
+    `;
+  } else if (s.stageMode === 'blueprint') {
     const topSlot = s.evaluation.slots.top;
     stageContentHtml = `
       <div class="canvas-3d-wrap" id="canvas3dWrap">
         <div class="stage-overlay-top">
-          <span class="pill lime mono">FIT ${s.evaluation.overallFitScore}/100</span>
+          <span class="pill mono">CM CROP GUIDE (MEASUREMENT ONLY)</span>
           ${topSlot?.isCropped
-            ? `<span class="pill cyan mono">CROPPED ${Math.abs(topSlot.deltas.hemDeltaFromWaistCm)}cm ABOVE WAIST</span>`
-            : `<span class="pill mono">${s.stageMode === 'depth' ? 'Z-BUFFER DEPTH MAP' : 'DRAG TO SPIN 360°'}</span>`}
+            ? `<span class="pill lime mono">CROPPED ${Math.abs(topSlot.deltas.hemDeltaFromWaistCm)}cm ABOVE WAIST</span>`
+            : `<span class="pill mono">DRAG TO SPIN</span>`}
         </div>
         <canvas id="fit3dCanvas" width="720" height="1080"></canvas>
         <div class="canvas-controls-bottom">
@@ -566,11 +628,8 @@ function renderStudioTab() {
             <button class="cam-btn ${Math.abs(s.yawRad) < 0.18 ? 'active' : ''}" data-cam-yaw="0">Front</button>
             <button class="cam-btn ${Math.abs(s.yawRad - 0.55) < 0.25 ? 'active' : ''}" data-cam-yaw="0.55">3/4</button>
             <button class="cam-btn ${Math.abs(s.yawRad - 1.45) < 0.25 ? 'active' : ''}" data-cam-yaw="1.45">Side</button>
-            <button class="cam-btn ${Math.abs(Math.abs(s.yawRad) - Math.PI) < 0.3 ? 'active' : ''}" data-cam-yaw="3.14">Back</button>
           </div>
-          ${s.stageMode === 'blueprint'
-            ? `<button class="cam-btn ${s.show3DGuides ? 'active' : ''}" id="toggle3DGuidesBtn">Lines ${s.show3DGuides ? 'ON' : 'OFF'}</button>`
-            : `<span class="cam-btn active">FLUX Depth Ready</span>`}
+          <button class="cam-btn ${s.show3DGuides ? 'active' : ''}" id="toggle3DGuidesBtn">Lines ${s.show3DGuides ? 'ON' : 'OFF'}</button>
         </div>
       </div>
     `;
@@ -598,16 +657,22 @@ function renderStudioTab() {
       <div class="stage-single">
         <div class="stage-overlay-top">
           <span class="pill lime mono">FIT ${s.evaluation.overallFitScore}/100</span>
-          <span class="pill mono">${esc((s.currentRender?.provider || 'demo').toUpperCase())} · ${s.currentRender?.refsUsed || 0} REFS</span>
+          <span class="pill mono">${esc((s.currentRender?.model || ps?.activeModel || 'demo').split('/').slice(-2).join('/'))}</span>
         </div>
         ${s.currentRender
           ? `<img src="${s.currentRender.imageDataUrl}" alt="Generated try-on preview" />`
-          : `<div class="muted" style="padding:20px;text-align:center;">Tap <strong>Generate Me In Fit</strong> below to render photorealistically using your 3D Blueprint + Context Refs.</div>`}
+          : hasCanonicalTwin
+            ? `<img src="${twin.canonicalTwinDataUrl}" alt="Studio Twin ready for try-on" style="opacity:0.9;" />`
+            : `<div style="padding:26px;text-align:center;display:flex;flex-direction:column;gap:10px;align-items:center;">
+                <div style="font-weight:800;font-size:15px;">Ready for Face-Locked Try-On</div>
+                <div class="muted" style="font-size:12px;">For best results: upload your <strong>Clear Face Photo + Body Photo</strong> and build your <strong>Studio Twin</strong> in Twin & AI, then tap <strong>Generate AI Fit</strong>.</div>
+                <button class="btn btn-secondary btn-sm" id="emptyGoTwinBtn">Setup Face + Studio Twin →</button>
+              </div>`}
       </div>
     `;
   }
 
-  // Live Measurement Sliders for active garment (lets user test exact crop length / boxy chest live!)
+  // Live Measurement Sliders
   let slidersHtml = '';
   if (isSizableApparel && slotReport.spec) {
     const sp = slotReport.spec;
@@ -618,7 +683,7 @@ function renderStudioTab() {
       slidersHtml = `
         <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px;">
           <div class="row-between">
-            <span class="section-eyebrow">LIVE CM FIT OVERRIDE (UPDATES 3D LIVE)</span>
+            <span class="section-eyebrow">EXACT GARMENT DIMENSIONS (CM)</span>
             ${hasOverride ? `<button class="btn btn-ghost btn-sm" style="padding:3px 7px;font-size:10px;" id="resetMeasureOverrideBtn">Reset Chart</button>` : ''}
           </div>
           <div class="slider-row">
@@ -644,7 +709,7 @@ function renderStudioTab() {
       slidersHtml = `
         <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px;">
           <div class="row-between">
-            <span class="section-eyebrow">LIVE CM FIT OVERRIDE (UPDATES 3D LIVE)</span>
+            <span class="section-eyebrow">EXACT GARMENT DIMENSIONS (CM)</span>
             ${hasOverride ? `<button class="btn btn-ghost btn-sm" style="padding:3px 7px;font-size:10px;" id="resetMeasureOverrideBtn">Reset Chart</button>` : ''}
           </div>
           <div class="field-grid">
@@ -674,11 +739,12 @@ function renderStudioTab() {
 
     <!-- Render Stage -->
     <div class="render-stage">
-      <div class="stage-mode-bar">
-        <button class="mode-tab ${s.stageMode === 'blueprint' ? 'active' : ''}" data-stage-mode="blueprint">3D Fit</button>
-        <button class="mode-tab ${s.stageMode === 'depth' ? 'active' : ''}" data-stage-mode="depth">Depth Map</button>
+      <div class="stage-mode-bar" style="grid-template-columns:repeat(5,1fr);">
         <button class="mode-tab ${s.stageMode === 'render' ? 'active' : ''}" data-stage-mode="render">AI Render</button>
+        <button class="mode-tab ${s.stageMode === 'twin' ? 'active' : ''}" data-stage-mode="twin">Twin</button>
+        <button class="mode-tab ${s.stageMode === 'sam3d' ? 'active' : ''}" data-stage-mode="sam3d">Real 3D</button>
         <button class="mode-tab ${s.stageMode === 'compare' ? 'active' : ''}" data-stage-mode="compare">S vs XL</button>
+        <button class="mode-tab ${s.stageMode === 'blueprint' ? 'active' : ''}" data-stage-mode="blueprint">Cm Guide</button>
       </div>
 
       ${stageContentHtml}
@@ -686,27 +752,38 @@ function renderStudioTab() {
       ${s.isGenerating ? `
         <div class="stage-loading">
           <div class="spinner"></div>
-          <div style="font-weight:700;font-size:14px;">Generating Photoreal Fit...</div>
-          <div class="muted" style="font-size:11.5px;">Sending ${s.includeBlueprint3D ? '3D Blueprint + Depth Map + ' : ''}${anchorPhotoCount && s.includeOwnedAnchors ? `${anchorPhotoCount} Owned Fit Anchor(s) + ` : ''}exact cm deltas to ${esc(activeProviderName)}</div>
+          <div style="font-weight:700;font-size:14px;">Projecting Outfit Onto Your Twin...</div>
+          <div class="muted" style="font-size:11.5px;">Model: <strong>${esc(ps?.activeModel || 'demo')}</strong> · Face-locked with ${hasCanonicalTwin ? 'Studio Twin' : 'Body Ref'}${hasFacePhoto ? ' + Clear Face Close-Up' : ''}</div>
         </div>
       ` : ''}
 
       <div class="stage-footer">
-        <!-- Multi-Context Conditioning Strip -->
+        <!-- Photographic Context Strip (ZERO Roblox clay sent by default!) -->
         <div class="context-strip">
-          <button class="ctx-toggle ${state.profile?.photoDataUrl ? 'on' : 'warn'}" id="ctxUserPhotoChip">
-            ${state.profile?.photoDataUrl ? '✓' : '+'} User Photo
+          <button class="ctx-toggle ${hasCanonicalTwin && s.useCanonicalTwin ? 'on' : 'warn'}" id="ctxTwinChip">
+            ${hasCanonicalTwin ? (s.useCanonicalTwin ? '✓ Studio Twin' : '○ Studio Twin') : '⚠ Build Studio Twin'}
           </button>
-          <button class="ctx-toggle ${s.includeBlueprint3D ? 'on' : ''}" id="ctxToggle3D">
-            ${s.includeBlueprint3D ? '✓' : '○'} 3D Guide
+          <button class="ctx-toggle ${hasFacePhoto ? 'on' : 'warn'}" id="ctxFaceChip">
+            ${hasFacePhoto ? '✓ Face Lock' : '⚠ Add Face Ref'}
           </button>
-          <button class="ctx-toggle ${s.includeOwnedAnchors && anchorPhotoCount ? 'on' : anchorPhotoCount ? '' : 'warn'}" id="ctxToggleAnchors">
-            ${anchorPhotoCount ? (s.includeOwnedAnchors ? `✓ ${anchorPhotoCount} Owned Anchor` : `○ ${anchorPhotoCount} Owned Anchor`) : '+ Owned Clothes Ref'}
+          <button class="ctx-toggle ${s.includeOwnedAnchors && anchorPhotoCount ? 'on' : ''}" id="ctxToggleAnchors">
+            ${anchorPhotoCount ? (s.includeOwnedAnchors ? `✓ ${anchorPhotoCount} Owned` : `○ ${anchorPhotoCount} Owned`) : '+ Owned Ref'}
           </button>
           <span class="ctx-toggle ${totalGarmentRefCount ? 'on' : ''}" style="cursor:default;">
-            ${totalGarmentRefCount ? `✓ ${totalGarmentRefCount} Garment Ref` : '0 Garment Photos'}
+            ${totalGarmentRefCount ? `✓ ${totalGarmentRefCount} Garment Img` : '0 Garment Img'}
           </span>
         </div>
+
+        <!-- 1-Tap fal.ai Model Switcher right inside Studio! -->
+        ${isFalActive ? `
+          <div class="pill-scroll">
+            ${falModelsQuick.map((m) => `
+              <button class="filter-pill ${ps.activeModel === m.id ? 'active' : ''}" data-quick-fal-model="${m.id}" style="padding:5px 10px;font-size:11px;">
+                ${esc(m.short)}
+              </button>
+            `).join('')}
+          </div>
+        ` : ''}
 
         <!-- Scene Presets -->
         <div class="pill-scroll">
@@ -719,7 +796,7 @@ function renderStudioTab() {
 
         <div class="row-between" style="gap:8px;">
           <button class="btn btn-primary" style="flex:1.5;" id="generateFitBtn" ${s.isGenerating ? 'disabled' : ''}>
-            ✦ Generate AI Fit
+            ✦ Generate Me In Fit
           </button>
           <button class="btn btn-secondary" style="flex:1;" id="compareSizesBtn" ${s.isGenerating ? 'disabled' : ''}>
             Compare S vs XL
@@ -766,11 +843,10 @@ function renderStudioTab() {
 
       ${activeSlotDisabled ? `
         <div class="muted" style="text-align:center;padding:12px 6px;">
-          <strong>${esc(s.activeSlot.toUpperCase())}</strong> is currently hidden (great for inspecting cropped tops clearly!).
+          <strong>${esc(s.activeSlot.toUpperCase())}</strong> is hidden so your top/crop is clearly visible.
           <div style="margin-top:8px;"><button class="btn btn-secondary btn-sm" id="reEnableSlotBtn">Turn ${esc(s.activeSlot)} Back ON</button></div>
         </div>
       ` : `
-        <!-- Garment Options in Active Slot -->
         <div style="display:flex;flex-direction:column;gap:7px;">
           ${slotOptions.map((g) => {
             const gRefs = state.garmentRefs[g.id];
@@ -789,7 +865,6 @@ function renderStudioTab() {
           }).join('')}
         </div>
 
-        <!-- Exact Size Selector -->
         ${slotReport && !slotReport.garment.isAccessory ? `
           <div>
             <div class="row-between" style="margin-bottom:7px;">
@@ -807,10 +882,8 @@ function renderStudioTab() {
           </div>
         ` : ''}
 
-        <!-- Live Measurement Override Sliders -->
         ${slidersHtml}
 
-        <!-- In-Context Owned Clothes Calibration Insights -->
         ${matchingCalibrations.length ? `
           <div class="calibration-callout">
             <div class="mono" style="font-size:10px;color:var(--cyan);font-weight:800;margin-bottom:3px;">IN-CONTEXT OWNED-CLOTHES CALIBRATION</div>
@@ -820,7 +893,6 @@ function renderStudioTab() {
           </div>
         ` : ''}
 
-        <!-- Exact Sizing Telemetry -->
         ${slotReport ? `
           <div style="border-top:1px solid var(--border);padding-top:11px;">
             <div class="row-between">
@@ -853,18 +925,16 @@ function renderStudioTab() {
           </div>
         ` : ''}
 
-        <!-- Garment Reference Photos (Flat-Lay + On-Human-Model + Optional Model Stats) -->
         ${activeGarment ? `
           <div style="border-top:1px solid var(--border);padding-top:11px;display:flex;flex-direction:column;gap:10px;">
             <div>
               <div class="section-eyebrow">GARMENT VISUAL CONTEXT (${esc(activeGarment.name)})</div>
-              <div class="muted" style="font-size:11px;margin-top:2px;">Attach flat-lays and/or on-model photos so Gemini, FLUX Kontext Multi, or FASHN copies the exact garment.</div>
+              <div class="muted" style="font-size:11px;margin-top:2px;">Attach product flat-lay and/or on-model photos so Nano Banana Pro, Seedream, Kling, or FASHN projects the exact garment.</div>
             </div>
 
-            <!-- Flat-Lay Product Photos -->
             <div>
               <div class="row-between" style="margin-bottom:6px;">
-                <span style="font-size:11.5px;font-weight:700;">1. Garment Product / Flat-Lay Photos</span>
+                <span style="font-size:11.5px;font-weight:700;">1. Product / Flat-Lay Photos</span>
                 <label class="btn btn-secondary btn-sm" style="cursor:pointer;padding:4px 9px;font-size:11px;">
                   + Add Flat-Lay
                   <input type="file" accept="image/*" id="addProductRefInput" class="hidden" />
@@ -876,11 +946,10 @@ function renderStudioTab() {
                     <img src="${img}" alt="Product ref" />
                     <button data-remove-ref="product" data-ref-idx="${i}" title="Remove">✕</button>
                   </div>
-                `).join('') || `<span class="muted" style="font-size:11px;">None attached yet — optional, boosts exact color/logo fidelity.</span>`}
+                `).join('') || `<span class="muted" style="font-size:11px;">None attached yet — attach a real garment photo for exact projection.</span>`}
               </div>
             </div>
 
-            <!-- On-Human-Model Reference Photos -->
             <div>
               <div class="row-between" style="margin-bottom:6px;">
                 <span style="font-size:11.5px;font-weight:700;">2. Garment On-Model Photos</span>
@@ -895,10 +964,9 @@ function renderStudioTab() {
                     <img src="${img}" alt="On-model ref" />
                     <button data-remove-ref="model" data-ref-idx="${i}" title="Remove">✕</button>
                   </div>
-                `).join('') || `<span class="muted" style="font-size:11px;">None attached yet — optional, teaches the AI real fabric drape.</span>`}
+                `).join('') || `<span class="muted" style="font-size:11px;">None attached yet — optional, helps show real fabric drape.</span>`}
               </div>
 
-              <!-- Optional Model Stats -->
               <div class="field-grid" style="grid-template-columns:1fr 1fr 1fr auto;margin-top:8px;align-items:end;gap:6px;">
                 <div class="field">
                   <label style="font-size:10px;">Model cm (opt)</label>
@@ -919,10 +987,9 @@ function renderStudioTab() {
         ` : ''}
       `}
 
-      <!-- Inspect Compiled Multi-Ref Prompt + Reference Manifest -->
       ${s.currentRender?.prompt ? `
         <details class="prompt-box">
-          <summary>Inspect Multi-Ref Prompt & Manifest (${s.currentRender.referenceSummary?.length || 0} images)</summary>
+          <summary>Inspect Reference Manifest & Prompt (${s.currentRender.referenceSummary?.length || 0} images sent)</summary>
           ${s.currentRender.referenceSummary?.length ? `
             <div class="row-wrap" style="margin-top:8px;">
               ${s.currentRender.referenceSummary.map((r) => `<span class="pill mono" style="font-size:9.5px;">#${r.index} ${esc(r.role)}</span>`).join('')}
@@ -934,8 +1001,7 @@ function renderStudioTab() {
     </div>
   `;
 
-  // Render live 3D Canvas if visible
-  if (s.stageMode === 'blueprint' || s.stageMode === 'depth') {
+  if (s.stageMode === 'blueprint') {
     requestAnimationFrame(() => drawStudio3DCanvas());
     bind3DCanvasDrag();
   }
@@ -960,6 +1026,13 @@ function renderStudioTab() {
     });
   });
 
+  document.getElementById('stageGoTwinBtn')?.addEventListener('click', () => switchTab('profile'));
+  document.getElementById('emptyGoTwinBtn')?.addEventListener('click', () => switchTab('profile'));
+  document.getElementById('stageRunSamBtn')?.addEventListener('click', () => {
+    switchTab('profile');
+    setTimeout(() => document.getElementById('twinBuilderCard')?.scrollIntoView({ behavior: 'smooth' }), 80);
+  });
+
   root.querySelectorAll('[data-cam-yaw]').forEach((btn) => {
     btn.addEventListener('click', () => {
       s.yawRad = Number(btn.dataset.camYaw);
@@ -972,13 +1045,18 @@ function renderStudioTab() {
     renderStudioTab();
   });
 
-  document.getElementById('ctxUserPhotoChip')?.addEventListener('click', () => switchTab('profile'));
-
-  document.getElementById('ctxToggle3D')?.addEventListener('click', () => {
-    s.includeBlueprint3D = !s.includeBlueprint3D;
-    showToast(s.includeBlueprint3D ? '3D Fit Blueprint Guide ON' : '3D Fit Blueprint Guide OFF (for A/B testing)');
+  document.getElementById('ctxTwinChip')?.addEventListener('click', () => {
+    if (!hasCanonicalTwin) {
+      switchTab('profile');
+      setTimeout(() => document.getElementById('twinBuilderCard')?.scrollIntoView({ behavior: 'smooth' }), 80);
+      return;
+    }
+    s.useCanonicalTwin = !s.useCanonicalTwin;
+    showToast(s.useCanonicalTwin ? 'Using Canonical Studio Twin' : 'Using Raw Body Ref (A/B mode)');
     renderStudioTab();
   });
+
+  document.getElementById('ctxFaceChip')?.addEventListener('click', () => switchTab('profile'));
 
   document.getElementById('ctxToggleAnchors')?.addEventListener('click', () => {
     if (!anchorPhotoCount) {
@@ -989,6 +1067,22 @@ function renderStudioTab() {
     s.includeOwnedAnchors = !s.includeOwnedAnchors;
     showToast(s.includeOwnedAnchors ? 'Owned-Clothes Calibration ON' : 'Owned-Clothes Calibration OFF');
     renderStudioTab();
+  });
+
+  // 1-tap fal.ai model switch right inside Fit Studio
+  root.querySelectorAll('[data-quick-fal-model]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const nextModel = btn.dataset.quickFalModel;
+      const { providerStatus } = await api('/api/settings/providers', {
+        method: 'PUT',
+        body: JSON.stringify({ provider: 'fal', model: nextModel })
+      });
+      state.providerStatus = providerStatus;
+      updateHeaderProviderChip();
+      renderStudioTab();
+      renderProfileTab();
+      showToast(`Switched to ${nextModel.split('/').slice(-2).join('/')}`);
+    });
   });
 
   root.querySelectorAll('[data-scene-id]').forEach((btn) => {
@@ -1042,7 +1136,6 @@ function renderStudioTab() {
     });
   });
 
-  // Live measurement override sliders (instant 3D preview update!)
   let sliderDebounce = null;
   root.querySelectorAll('[data-measure-slider]').forEach((input) => {
     input.addEventListener('input', () => {
@@ -1052,17 +1145,9 @@ function renderStudioTab() {
         ...(s.measurementOverrides[s.activeSlot] || {}),
         [key]: val
       };
-      // Optimistically update local spec so 3D canvas responds at 60fps while dragging!
       if (s.evaluation?.slots?.[s.activeSlot]?.spec) {
         s.evaluation.slots[s.activeSlot].spec[key] = val;
-        if (key === 'lengthCm') {
-          const torso = s.evaluation.profileSummary.torsoLengthCm || 60;
-          const delta = Math.round((val - torso) * 10) / 10;
-          s.evaluation.slots[s.activeSlot].deltas.hemDeltaFromWaistCm = delta;
-          s.evaluation.slots[s.activeSlot].deltas.garmentLengthCm = val;
-          s.evaluation.slots[s.activeSlot].isCropped = val < 95 && delta <= -1.5;
-        }
-        drawStudio3DCanvas();
+        if (s.stageMode === 'blueprint') drawStudio3DCanvas();
       }
       clearTimeout(sliderDebounce);
       sliderDebounce = setTimeout(async () => {
@@ -1078,7 +1163,6 @@ function renderStudioTab() {
     renderStudioTab();
   });
 
-  // Garment Product & On-Model Reference Photo Uploads
   document.getElementById('addProductRefInput')?.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file || !activeGarmentId) return;
@@ -1162,29 +1246,20 @@ function bind3DCanvasDrag() {
   let dragging = false;
   let lastX = 0;
 
-  const start = (x) => {
-    dragging = true;
-    lastX = x;
-  };
-  const move = (x) => {
-    if (!dragging) return;
-    const dx = x - lastX;
-    lastX = x;
-    state.studio.yawRad += dx * 0.012;
-    drawStudio3DCanvas();
-  };
-  const end = () => {
-    dragging = false;
-  };
-
   wrap.addEventListener('pointerdown', (e) => {
     if (e.target.closest('button')) return;
     wrap.setPointerCapture(e.pointerId);
-    start(e.clientX);
+    dragging = true;
+    lastX = e.clientX;
   });
-  wrap.addEventListener('pointermove', (e) => move(e.clientX));
-  wrap.addEventListener('pointerup', end);
-  wrap.addEventListener('pointercancel', end);
+  wrap.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    state.studio.yawRad += (e.clientX - lastX) * 0.012;
+    lastX = e.clientX;
+    drawStudio3DCanvas();
+  });
+  wrap.addEventListener('pointerup', () => { dragging = false; });
+  wrap.addEventListener('pointercancel', () => { dragging = false; });
 }
 
 // =========================================================================
@@ -1280,58 +1355,71 @@ function renderFeedTab() {
         sceneId: post.sceneId
       });
       switchTab('studio');
-      showToast(`Loaded ${post.authorHandle}'s fit — auto-scaled to your 3D body twin`);
+      showToast(`Loaded ${post.authorHandle}'s fit — scaled to your body twin`);
     });
   });
 }
 
 // =========================================================================
-// TAB 4: PROFILE / BODY TWIN + OWNED CLOTHES ANCHORS + AI SETTINGS
+// TAB 4: PROFILE — FACE+BODY REFS, STAGE-1 DIGITAL TWIN BUILDER, OWNED ANCHORS, AI SETTINGS
 // =========================================================================
 function renderProfileTab() {
   const root = document.getElementById('tab-profile');
   const p = state.profile;
   const ps = state.providerStatus;
+  const twin = state.digitalTwin || {};
+  const busy = state.twinBusy;
   if (!p || !ps) return;
 
   const activeProviderObj = ps.providers.find((x) => x.id === ps.activeProvider) || ps.providers[0];
+  const hasFace = Boolean(p.facePhotoDataUrl);
+  const hasBody = Boolean(p.bodyPhotoDataUrl || p.photoDataUrl);
+  const samGlb = twin.textured3d?.glbUrl || twin.sam3d?.glbUrl || null;
 
   root.innerHTML = `
     <div>
-      <div class="section-eyebrow">DIGITAL BODY TWIN</div>
-      <h2 class="section-title">Measurements, Anchors & AI</h2>
+      <div class="section-eyebrow">STAGE 1 · DIGITAL TWIN ONBOARDING</div>
+      <h2 class="section-title">Your Realistic Model & AI</h2>
     </div>
 
-    <!-- Photo & Body Measurements Card -->
+    <!-- 1. Dual Reference Photos (Face Close-Up + Full Body) -->
     <div class="card" style="display:flex;flex-direction:column;gap:12px;">
-      <div class="photo-upload-box">
-        <div class="photo-thumb">
-          ${p.photoDataUrl ? `<img src="${p.photoDataUrl}" alt="Your body photo" style="width:100%;height:100%;object-fit:cover;" />` : 'No Photo<br/>Uploaded'}
-        </div>
-        <div style="flex:1;">
-          <div style="font-size:13.5px;font-weight:700;">Your Reference Body Photo</div>
-          <div class="muted" style="font-size:11.5px;margin:3px 0 9px;">Front-facing full-body photo used to lock your face, build, and skin tone across all try-ons.</div>
-          <div class="row-wrap">
-            <label class="btn btn-primary btn-sm" style="cursor:pointer;">
-              ${p.photoDataUrl ? 'Replace Photo' : 'Upload Photo'}
-              <input type="file" accept="image/*" id="userPhotoInput" class="hidden" />
-            </label>
-            ${p.photoDataUrl ? `<button class="btn btn-ghost btn-sm" id="removeUserPhotoBtn">Remove</button>` : ''}
+      <div>
+        <div class="section-eyebrow">STEP 1 · REQUIRED USER PHOTOS</div>
+        <div class="muted" style="font-size:11.5px;margin-top:2px;">Separating your <strong>unobstructed face close-up</strong> from your <strong>body physique photo</strong> prevents generic face drift and gym-clothing bleed.</div>
+      </div>
+
+      <div class="dual-photo-grid">
+        <div class="photo-slot-card ${hasFace ? 'filled' : ''}">
+          <div class="row-between">
+            <span class="mono" style="font-size:10px;font-weight:800;color:${hasFace ? 'var(--lime)' : 'var(--amber)'};">1. CLEAR FACE</span>
+            ${hasFace ? `<button class="btn btn-ghost btn-sm" style="padding:2px 6px;font-size:10px;" id="removeFacePhotoBtn">✕</button>` : ''}
           </div>
+          <div class="photo-slot-preview">
+            ${hasFace ? `<img src="${p.facePhotoDataUrl}" alt="Face ref" />` : 'Upload clear close-up face<br/>(no hat, no phone)'}
+          </div>
+          <label class="btn ${hasFace ? 'btn-secondary' : 'btn-primary'} btn-sm btn-full" style="cursor:pointer;">
+            ${hasFace ? 'Replace Face' : '+ Upload Face'}
+            <input type="file" accept="image/*" id="facePhotoInput" class="hidden" />
+          </label>
+        </div>
+
+        <div class="photo-slot-card ${hasBody ? 'filled' : ''}">
+          <div class="row-between">
+            <span class="mono" style="font-size:10px;font-weight:800;color:${hasBody ? 'var(--lime)' : 'var(--amber)'};">2. FULL BODY</span>
+            ${hasBody ? `<button class="btn btn-ghost btn-sm" style="padding:2px 6px;font-size:10px;" id="removeBodyPhotoBtn">✕</button>` : ''}
+          </div>
+          <div class="photo-slot-preview">
+            ${hasBody ? `<img src="${p.bodyPhotoDataUrl || p.photoDataUrl}" alt="Body ref" />` : 'Upload body photo<br/>(shows your real build)'}
+          </div>
+          <label class="btn ${hasBody ? 'btn-secondary' : 'btn-primary'} btn-sm btn-full" style="cursor:pointer;">
+            ${hasBody ? 'Replace Body' : '+ Upload Body'}
+            <input type="file" accept="image/*" id="bodyPhotoInput" class="hidden" />
+          </label>
         </div>
       </div>
 
-      <div class="field-grid">
-        <div class="field">
-          <label>Display Name</label>
-          <input class="input" id="profName" value="${esc(p.name)}" />
-        </div>
-        <div class="field">
-          <label>Handle</label>
-          <input class="input" id="profHandle" value="${esc(p.handle)}" />
-        </div>
-      </div>
-
+      <!-- Body Dimensions -->
       <div class="field-grid">
         <div class="field">
           <label>Height (cm) · <span class="mono" style="color:var(--lime)">${cmToFeetInches(p.heightCm)}</span></label>
@@ -1358,44 +1446,122 @@ function renderProfileTab() {
         </div>
       </div>
 
-      <div class="row-between" style="padding-top:4px;">
-        <span class="section-eyebrow">ANTHROPOMETRIC FINE-TUNE (CM)</span>
-        <button class="btn btn-ghost btn-sm" id="autoEstimateBtn">Auto-Estimate</button>
-      </div>
+      <details class="prompt-box">
+        <summary>Fine-Tune Exact Measurements (Chest ${p.chestCm} · Shoulder ${p.shoulderCm} · Waist ${p.waistCm})</summary>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px;">
+          <div class="field-grid">
+            <div class="field"><label>Name</label><input class="input" id="profName" value="${esc(p.name)}" /></div>
+            <div class="field"><label>Handle</label><input class="input" id="profHandle" value="${esc(p.handle)}" /></div>
+          </div>
+          <div class="row-between">
+            <span class="section-eyebrow">ANTHROPOMETRIC CM</span>
+            <button class="btn btn-ghost btn-sm" id="autoEstimateBtn">Auto-Estimate</button>
+          </div>
+          <div class="field-grid" style="grid-template-columns:repeat(3, 1fr);">
+            <div class="field"><label>Chest</label><input class="input mono" type="number" step="0.5" id="profChest" value="${p.chestCm}" /></div>
+            <div class="field"><label>Shoulder</label><input class="input mono" type="number" step="0.5" id="profShoulder" value="${p.shoulderCm}" /></div>
+            <div class="field"><label>Waist</label><input class="input mono" type="number" step="0.5" id="profWaist" value="${p.waistCm}" /></div>
+            <div class="field"><label>Hips</label><input class="input mono" type="number" step="0.5" id="profHip" value="${p.hipCm}" /></div>
+            <div class="field"><label>Inseam</label><input class="input mono" type="number" step="0.5" id="profInseam" value="${p.inseamCm}" /></div>
+            <div class="field">
+              <label>Shoe</label>
+              <select class="select mono" id="profShoe">
+                ${state.shoeSizes.map((sz) => `<option value="${sz}" ${String(p.shoeSizeUS) === sz ? 'selected' : ''}>US ${sz}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+        </div>
+      </details>
 
-      <div class="field-grid" style="grid-template-columns:repeat(3, 1fr);">
-        <div class="field">
-          <label>Chest</label>
-          <input class="input mono" type="number" step="0.5" id="profChest" value="${p.chestCm}" />
-        </div>
-        <div class="field">
-          <label>Shoulders</label>
-          <input class="input mono" type="number" step="0.5" id="profShoulder" value="${p.shoulderCm}" />
-        </div>
-        <div class="field">
-          <label>Waist</label>
-          <input class="input mono" type="number" step="0.5" id="profWaist" value="${p.waistCm}" />
-        </div>
-        <div class="field">
-          <label>Hips</label>
-          <input class="input mono" type="number" step="0.5" id="profHip" value="${p.hipCm}" />
-        </div>
-        <div class="field">
-          <label>Inseam</label>
-          <input class="input mono" type="number" step="0.5" id="profInseam" value="${p.inseamCm}" />
-        </div>
-        <div class="field">
-          <label>Shoe (US)</label>
-          <select class="select mono" id="profShoe">
-            ${state.shoeSizes.map((sz) => `<option value="${sz}" ${String(p.shoeSizeUS) === sz ? 'selected' : ''}>US ${sz}</option>`).join('')}
-          </select>
-        </div>
-      </div>
-
-      <button class="btn btn-primary btn-full" id="saveProfileBtn">Save Body Twin & Recalculate 3D Fit</button>
+      <button class="btn btn-secondary btn-full" id="saveProfileBtn">Save Measurements & Fit Scores</button>
     </div>
 
-    <!-- Owned Clothes Fit Anchors (In-Context Learning Calibration!) -->
+    <!-- 2. High-Fidelity Digital Twin Builder (Canonical Studio Twin + Meta SAM 3D Body + Trellis 2) -->
+    <div class="card" id="twinBuilderCard" style="display:flex;flex-direction:column;gap:12px;border-color:rgba(212,255,42,0.28);">
+      <div class="row-between">
+        <div>
+          <div class="section-eyebrow">STEP 2 · HIGH-FIDELITY DIGITAL TWIN</div>
+          <div style="font-size:16px;font-weight:800;margin-top:2px;">Studio Twin + Real 3D Body</div>
+        </div>
+        <span class="pill ${twin.canonicalTwinDataUrl ? 'lime' : 'cyan'} mono">${twin.canonicalTwinDataUrl ? 'TWIN LOCKED' : 'NOT BUILT'}</span>
+      </div>
+
+      <div class="muted" style="font-size:11.5px;">
+        First synthesizes a pristine head-to-toe <strong>Studio Twin</strong> of YOU (exact face + physique, neutral white tee & dark pants, zero gym clutter), then reconstructs your real anatomical 3D body mesh via <strong>Meta SAM 3D Body</strong> (~$0.02 on fal.ai).
+      </div>
+
+      <div class="field">
+        <label>Studio Twin Generator Model</label>
+        <select class="select mono" id="twinModelSelect" style="font-size:11.5px;">
+          <option value="fal-ai/nano-banana-pro/edit" ${busy.selectedTwinModel === 'fal-ai/nano-banana-pro/edit' ? 'selected' : ''}>fal-ai/nano-banana-pro/edit (Recommended · FAL_KEY)</option>
+          <option value="bytedance/seedream/v5.5/edit" ${busy.selectedTwinModel === 'bytedance/seedream/v5.5/edit' ? 'selected' : ''}>bytedance/seedream/v5.5/edit (FAL_KEY)</option>
+          <option value="gemini-3-pro-image-preview" ${busy.selectedTwinModel === 'gemini-3-pro-image-preview' ? 'selected' : ''}>gemini-3-pro-image-preview (GEMINI_API_KEY)</option>
+        </select>
+      </div>
+
+      <div class="row-between" style="gap:8px;">
+        <button class="btn btn-primary" style="flex:1.3;" id="buildCanonicalTwinBtn" ${busy.canonical ? 'disabled' : ''}>
+          ${busy.canonical ? 'Building Studio Twin...' : twin.canonicalTwinDataUrl ? '↻ Rebuild Studio Twin' : '✦ Build Studio Twin'}
+        </button>
+        <button class="btn btn-secondary" style="flex:1;" id="runSam3DBtn" ${busy.sam3d ? 'disabled' : ''}>
+          ${busy.sam3d ? 'Running SAM 3D...' : '✦ Meta SAM 3D'}
+        </button>
+      </div>
+
+      <div class="row-between" style="gap:8px;">
+        <button class="btn btn-ghost btn-sm" style="flex:1;" id="runTrellis3DBtn" ${busy.trellis ? 'disabled' : ''}>
+          ${busy.trellis ? 'Generating 3D...' : '+ Textured 3D (Trellis 2)'}
+        </button>
+        <label class="btn btn-ghost btn-sm" style="flex:1;cursor:pointer;">
+          Upload Own Studio Photo
+          <input type="file" accept="image/*" id="customCanonicalInput" class="hidden" />
+        </label>
+      </div>
+
+      <!-- Twin Assets Side-by-Side Preview -->
+      <div class="twin-preview-grid">
+        <div class="twin-asset-box">
+          <div class="twin-asset-media">
+            ${busy.canonical
+              ? `<div class="spinner"></div>`
+              : twin.canonicalTwinDataUrl
+                ? `<img src="${twin.canonicalTwinDataUrl}" alt="Canonical Studio Twin" />`
+                : 'Canonical Studio Twin<br/>(Clean Full-Body You)'}
+          </div>
+          <div class="twin-asset-footer">
+            <span class="mono" style="color:var(--lime);font-weight:700;">STUDIO TWIN</span>
+            <span class="muted" style="font-size:10px;">${twin.canonicalTwinDataUrl ? 'Ready' : 'Pending'}</span>
+          </div>
+        </div>
+
+        <div class="twin-asset-box">
+          <div class="twin-asset-media">
+            ${busy.sam3d || busy.trellis
+              ? `<div class="spinner"></div>`
+              : samGlb
+                ? `<model-viewer src="${esc(samGlb)}" camera-controls auto-rotate shadow-intensity="1" alt="Real 3D Body Mesh"></model-viewer>`
+                : twin.sam3d?.visualizationDataUrl
+                  ? `<img src="${twin.sam3d.visualizationDataUrl}" alt="SAM 3D Body" />`
+                  : 'Meta SAM 3D Body<br/>(Real MHR .glb Mesh)'}
+          </div>
+          <div class="twin-asset-footer">
+            <span class="mono" style="color:var(--cyan);font-weight:700;">${twin.textured3d?.glbUrl ? 'TRELLIS 3D' : 'SAM 3D MESH'}</span>
+            ${samGlb
+              ? `<a href="${esc(samGlb)}" target="_blank" rel="noopener" class="mono" style="color:var(--ink);font-size:10px;">↓ .glb</a>`
+              : `<span class="muted" style="font-size:10px;">~$0.02</span>`}
+          </div>
+        </div>
+      </div>
+
+      ${twin.sam3d?.visualizationDataUrl ? `
+        <details class="prompt-box">
+          <summary>View Meta SAM 3D Body Keypoint & Multi-View Overlay (${twin.sam3d.keypointsCount || 70} keypoints)</summary>
+          <img src="${twin.sam3d.visualizationDataUrl}" alt="SAM 3D Body Multi-View" style="width:100%;border-radius:10px;margin-top:8px;" />
+        </details>
+      ` : ''}
+    </div>
+
+    <!-- 3. Owned Clothes Fit Anchors -->
     <div class="card" id="ownedAnchorsCard" style="display:flex;flex-direction:column;gap:11px;">
       <div class="row-between">
         <div>
@@ -1405,7 +1571,7 @@ function renderProfileTab() {
         <button class="btn btn-primary btn-sm" id="addOwnedAnchorBtn">+ Add Owned Fit</button>
       </div>
       <div class="muted" style="font-size:11.5px;">
-        Upload photos of <strong>yourself wearing clothes you already own</strong> + their dimensions (e.g., 66cm tee). The AI sees how that real length sits on your torso and applies the exact cm delta to target drops!
+        Upload photos of <strong>yourself wearing clothes you already own</strong> + their dimensions (e.g., 66cm tee). The AI sees how that real length sits on your torso and applies the exact cm delta!
       </div>
 
       ${state.ownedAnchors.length
@@ -1428,14 +1594,14 @@ function renderProfileTab() {
               </div>
             `;
           }).join('')
-        : `<div class="muted" style="padding:8px 10px;background:var(--surface-2);border-radius:11px;font-size:11.5px;">No owned fit anchors yet. Add even 1 photo of you in a tee you know the length of to supercharge crop/hem accuracy.</div>`}
+        : `<div class="muted" style="padding:8px 10px;background:var(--surface-2);border-radius:11px;font-size:11.5px;">No owned fit anchors yet. Add 1 photo of you in a tee you know the length of to dial in cropped hems.</div>`}
     </div>
 
-    <!-- AI Provider Engine Card -->
+    <!-- 4. AI Provider Engine Settings -->
     <div class="card" id="aiSettingsCard" style="display:flex;flex-direction:column;gap:12px;">
       <div class="row-between">
         <div>
-          <div class="section-eyebrow">PLUGGABLE FRONTIER AI</div>
+          <div class="section-eyebrow">STAGE 2 · PLUGGABLE FRONTIER AI</div>
           <div style="font-size:16px;font-weight:800;margin-top:2px;">Image Generation Engine</div>
         </div>
         <span class="pill ${activeProviderObj.hasKey && activeProviderObj.id !== 'demo' ? 'lime' : 'cyan'} mono">
@@ -1467,23 +1633,23 @@ function renderProfileTab() {
       <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px;">
         <div class="section-eyebrow">LOCAL API KEYS (GITIGNORED data/secrets.json)</div>
         <div class="field">
-          <label>Google Gemini API Key (${badgeForKey(ps, 'gemini')})</label>
-          <input class="input mono" type="password" id="keyGemini" placeholder="AIza... (leave blank to keep existing)" autocomplete="off" />
+          <label>fal.ai API Key — unlocks Nano Banana, Seedream, Kling, FASHN & SAM 3D (${badgeForKey(ps, 'fal')})</label>
+          <input class="input mono" type="password" id="keyFal" placeholder="fal key... (leave blank to keep existing)" autocomplete="off" />
         </div>
         <div class="field">
-          <label>fal.ai API Key (${badgeForKey(ps, 'fal')})</label>
-          <input class="input mono" type="password" id="keyFal" placeholder="fal key... (FLUX Multi / FLUX Depth / FASHN v1.6)" autocomplete="off" />
+          <label>Google Gemini Direct Key (${badgeForKey(ps, 'gemini')})</label>
+          <input class="input mono" type="password" id="keyGemini" placeholder="AIza... (optional if using fal.ai)" autocomplete="off" />
         </div>
         <div class="field">
           <label>OpenAI API Key (${badgeForKey(ps, 'openai')})</label>
-          <input class="input mono" type="password" id="keyOpenAI" placeholder="sk-... (GPT Image 1 / 1.5)" autocomplete="off" />
+          <input class="input mono" type="password" id="keyOpenAI" placeholder="sk-... (optional)" autocomplete="off" />
         </div>
       </div>
 
       <button class="btn btn-primary btn-full" id="saveProviderBtn">Save AI Engine Settings</button>
     </div>
 
-    <!-- Saved Lookbook Renders -->
+    <!-- 5. Saved Lookbook Renders -->
     <div class="card" style="display:flex;flex-direction:column;gap:10px;">
       <div class="row-between">
         <div>
@@ -1504,30 +1670,110 @@ function renderProfileTab() {
     </div>
   `;
 
-  // Bind Profile Events
-  document.getElementById('userPhotoInput')?.addEventListener('change', async (e) => {
+  // Bind Face & Body Photo Uploads
+  document.getElementById('facePhotoInput')?.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const dataUrl = await compressImageFile(file, 1024);
-    const res = await api('/api/profile', {
-      method: 'PUT',
-      body: JSON.stringify({ photoDataUrl: dataUrl })
-    });
+    const res = await api('/api/profile', { method: 'PUT', body: JSON.stringify({ facePhotoDataUrl: dataUrl }) });
     state.profile = res.profile;
-    showToast('Reference body photo saved!');
+    showToast('Clear Face photo saved!');
     renderProfileTab();
     renderStudioTab();
   });
 
-  document.getElementById('removeUserPhotoBtn')?.addEventListener('click', async () => {
-    const res = await api('/api/profile', {
-      method: 'PUT',
-      body: JSON.stringify({ photoDataUrl: null })
-    });
+  document.getElementById('removeFacePhotoBtn')?.addEventListener('click', async () => {
+    const res = await api('/api/profile', { method: 'PUT', body: JSON.stringify({ facePhotoDataUrl: null }) });
     state.profile = res.profile;
-    showToast('Photo removed');
     renderProfileTab();
     renderStudioTab();
+  });
+
+  document.getElementById('bodyPhotoInput')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const dataUrl = await compressImageFile(file, 1024);
+    const res = await api('/api/profile', { method: 'PUT', body: JSON.stringify({ bodyPhotoDataUrl: dataUrl }) });
+    state.profile = res.profile;
+    showToast('Full-Body photo saved!');
+    renderProfileTab();
+    renderStudioTab();
+  });
+
+  document.getElementById('removeBodyPhotoBtn')?.addEventListener('click', async () => {
+    const res = await api('/api/profile', { method: 'PUT', body: JSON.stringify({ bodyPhotoDataUrl: null, photoDataUrl: null }) });
+    state.profile = res.profile;
+    renderProfileTab();
+    renderStudioTab();
+  });
+
+  // Twin Builder Actions
+  document.getElementById('twinModelSelect')?.addEventListener('change', (e) => {
+    state.twinBusy.selectedTwinModel = e.target.value;
+  });
+
+  document.getElementById('buildCanonicalTwinBtn')?.addEventListener('click', async () => {
+    state.twinBusy.canonical = true;
+    renderProfileTab();
+    try {
+      const res = await api('/api/twin/canonical', {
+        method: 'POST',
+        body: JSON.stringify({ model: state.twinBusy.selectedTwinModel })
+      });
+      state.digitalTwin = res.digitalTwin;
+      showToast(`Studio Twin built in ${(res.durationMs / 1000).toFixed(1)}s!`);
+      renderAll();
+    } catch (err) {
+      showToast(`Twin error: ${err.message}`);
+    } finally {
+      state.twinBusy.canonical = false;
+      renderProfileTab();
+    }
+  });
+
+  document.getElementById('customCanonicalInput')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const dataUrl = await compressImageFile(file, 1200);
+    const res = await api('/api/twin/canonical', {
+      method: 'POST',
+      body: JSON.stringify({ customCanonicalDataUrl: dataUrl })
+    });
+    state.digitalTwin = res.digitalTwin;
+    showToast('Custom Studio Twin photo saved!');
+    renderAll();
+  });
+
+  document.getElementById('runSam3DBtn')?.addEventListener('click', async () => {
+    state.twinBusy.sam3d = true;
+    renderProfileTab();
+    try {
+      const res = await api('/api/twin/sam3d', { method: 'POST', body: JSON.stringify({}) });
+      state.digitalTwin = res.digitalTwin;
+      showToast(`Meta SAM 3D Body reconstructed (${res.sam3d.keypointsCount} keypoints)!`);
+      renderAll();
+    } catch (err) {
+      showToast(`SAM 3D error: ${err.message}`);
+    } finally {
+      state.twinBusy.sam3d = false;
+      renderProfileTab();
+    }
+  });
+
+  document.getElementById('runTrellis3DBtn')?.addEventListener('click', async () => {
+    state.twinBusy.trellis = true;
+    renderProfileTab();
+    try {
+      const res = await api('/api/twin/trellis', { method: 'POST', body: JSON.stringify({}) });
+      state.digitalTwin = res.digitalTwin;
+      showToast('Textured 3D Avatar (Trellis 2) generated!');
+      renderAll();
+    } catch (err) {
+      showToast(`Trellis 2 error: ${err.message}`);
+    } finally {
+      state.twinBusy.trellis = false;
+      renderProfileTab();
+    }
   });
 
   document.getElementById('autoEstimateBtn')?.addEventListener('click', async () => {
@@ -1551,25 +1797,25 @@ function renderProfileTab() {
     const res = await api('/api/profile', {
       method: 'PUT',
       body: JSON.stringify({
-        name: document.getElementById('profName').value.trim(),
-        handle: document.getElementById('profHandle').value.trim(),
+        name: document.getElementById('profName')?.value.trim() || p.name,
+        handle: document.getElementById('profHandle')?.value.trim() || p.handle,
         heightCm: Number(document.getElementById('profHeight').value),
         weightKg: Number(document.getElementById('profWeight').value),
         build: document.getElementById('profBuild').value,
         fitPreference: document.getElementById('profFitPref').value,
-        chestCm: Number(document.getElementById('profChest').value),
-        shoulderCm: Number(document.getElementById('profShoulder').value),
-        waistCm: Number(document.getElementById('profWaist').value),
-        hipCm: Number(document.getElementById('profHip').value),
-        inseamCm: Number(document.getElementById('profInseam').value),
-        shoeSizeUS: document.getElementById('profShoe').value
+        chestCm: Number(document.getElementById('profChest')?.value || p.chestCm),
+        shoulderCm: Number(document.getElementById('profShoulder')?.value || p.shoulderCm),
+        waistCm: Number(document.getElementById('profWaist')?.value || p.waistCm),
+        hipCm: Number(document.getElementById('profHip')?.value || p.hipCm),
+        inseamCm: Number(document.getElementById('profInseam')?.value || p.inseamCm),
+        shoeSizeUS: document.getElementById('profShoe')?.value || p.shoeSizeUS
       })
     });
     state.profile = res.profile;
     state.packs = res.packs;
     await evaluateStudioSizing();
     renderAll();
-    showToast('Body twin saved — 3D proportions & fit scores updated!');
+    showToast('Measurements saved & drop fit scores recalculated!');
   });
 
   document.getElementById('addOwnedAnchorBtn')?.addEventListener('click', () => openOwnedAnchorModal());
@@ -1613,7 +1859,7 @@ function renderProfileTab() {
     updateHeaderProviderChip();
     renderProfileTab();
     renderStudioTab();
-    showToast(`AI Engine set to ${payload.provider.toUpperCase()} (${payload.model})`);
+    showToast(`AI Engine set to ${payload.model}`);
   });
 
   root.querySelectorAll('[data-load-render]').forEach((el) => {
@@ -1870,9 +2116,8 @@ function openCustomGarmentModal() {
 
     closeModal();
     await evaluateStudioSizing();
-    state.studio.stageMode = 'blueprint';
     renderStudioTab();
-    showToast(`Equipped "${res.garment.name}" in 3D Fit Studio!`);
+    showToast(`Equipped "${res.garment.name}" in Fit Studio!`);
   });
 }
 
@@ -1913,7 +2158,7 @@ function openCommentsModal(packId) {
 function openShareModal() {
   const render = state.studio.currentRender;
   if (!render) {
-    showToast('Tap "Generate AI Fit" first before posting to the feed!');
+    showToast('Tap "Generate Me In Fit" first before posting to the feed!');
     return;
   }
 
@@ -1927,7 +2172,7 @@ function openShareModal() {
     </div>
     <div class="field" style="margin-bottom:12px;">
       <label>Caption (ask the community to Cop or Drop)</label>
-      <textarea class="textarea" id="shareCaption" rows="3" placeholder="Testing the cropped 56cm tee against my owned tee anchor — cop or drop?"></textarea>
+      <textarea class="textarea" id="shareCaption" rows="3" placeholder="Testing the cropped 56cm tee on my studio twin — cop or drop?"></textarea>
     </div>
     <button class="btn btn-primary btn-full" id="confirmPublishBtn">Publish Fit Check</button>
   `);
@@ -2000,7 +2245,7 @@ function compressImageFile(file, maxDim = 1024) {
         canvas.height = height;
         const ctx = canvas.getContext('2d');
         ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', 0.86));
+        resolve(canvas.toDataURL('image/jpeg', 0.88));
       };
       img.src = reader.result;
     };

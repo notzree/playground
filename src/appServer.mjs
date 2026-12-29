@@ -1,4 +1,5 @@
-// Zero-dependency Node 22 HTTP server for FITDROP v1 MVP (+ Path 1 3D Blueprint & Multi-Context Calibration)
+// Zero-dependency Node 22 HTTP server for FITDROP v1 MVP
+// Two-Stage Pipeline: Stage 1 (Canonical Studio Twin + Meta SAM 3D Body) -> Stage 2 (Face-Locked Garment Projection)
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, resolve } from 'node:path';
@@ -13,6 +14,11 @@ import {
 } from './catalog.mjs';
 import { evaluateOutfit, estimateBodyMeasurements } from './sizingEngine.mjs';
 import { getProviderStatuses, runTryOnGeneration } from './providers/index.mjs';
+import {
+  buildCanonicalStudioTwin,
+  buildSam3DBodyMesh,
+  buildTextured3DAvatar
+} from './providers/twinBuilder.mjs';
 import { FitDropStore } from './store.mjs';
 
 const MIME_TYPES = {
@@ -29,7 +35,7 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon'
 };
 
-const MAX_BODY_BYTES = 24 * 1024 * 1024; // 24MB to support multi-reference PNG/JPEG uploads + 3D blueprint & depth maps
+const MAX_BODY_BYTES = 28 * 1024 * 1024;
 
 function sendJson(res, status, data) {
   const body = JSON.stringify(data);
@@ -46,7 +52,7 @@ async function readJsonBody(req) {
   for await (const chunk of req) {
     total += chunk.length;
     if (total > MAX_BODY_BYTES) {
-      throw Object.assign(new Error('Request payload too large (max 24MB).'), { statusCode: 413 });
+      throw Object.assign(new Error('Request payload too large (max 28MB).'), { statusCode: 413 });
     }
     chunks.push(chunk);
   }
@@ -65,7 +71,6 @@ export function createAppServer({ publicDir, dataDir }) {
 
   function getMergedGarments() {
     const merged = { ...GARMENTS, ...(store.state.customGarments || {}) };
-    // Attach saved modelStats onto garment view if available
     const out = {};
     for (const [id, g] of Object.entries(merged)) {
       const refs = store.state.garmentRefs?.[id];
@@ -104,7 +109,7 @@ export function createAppServer({ publicDir, dataDir }) {
       const pathname = url.pathname;
       const method = req.method || 'GET';
 
-      // === API ROUTES ===
+      // === HEALTH & BOOTSTRAP ===
       if (pathname === '/api/health' && method === 'GET') {
         return sendJson(res, 200, { ok: true, service: 'fitdrop-mvp', time: new Date().toISOString() });
       }
@@ -119,6 +124,7 @@ export function createAppServer({ publicDir, dataDir }) {
           garments: getMergedGarments(),
           garmentRefs: store.state.garmentRefs || {},
           ownedAnchors: store.state.ownedAnchors || [],
+          digitalTwin: store.getDigitalTwin(),
           packs: buildEnrichedPacks(),
           profile,
           feedPosts: store.state.feedPosts,
@@ -127,10 +133,13 @@ export function createAppServer({ publicDir, dataDir }) {
         });
       }
 
+      // === PROFILE & BODY MEASUREMENTS ===
       if (pathname === '/api/profile' && method === 'PUT') {
         const body = await readJsonBody(req);
-        if (body.photoDataUrl && typeof body.photoDataUrl === 'string' && !body.photoDataUrl.startsWith('data:image/')) {
-          return sendJson(res, 400, { error: 'photoDataUrl must be a valid image data URL.' });
+        for (const k of ['facePhotoDataUrl', 'bodyPhotoDataUrl', 'photoDataUrl']) {
+          if (body[k] && typeof body[k] === 'string' && !body[k].startsWith('data:image/')) {
+            return sendJson(res, 400, { error: `${k} must be a valid image data URL.` });
+          }
         }
         const profile = store.updateProfile(body);
         return sendJson(res, 200, { profile, packs: buildEnrichedPacks() });
@@ -139,6 +148,60 @@ export function createAppServer({ publicDir, dataDir }) {
       if (pathname === '/api/profile/estimate' && method === 'POST') {
         const body = await readJsonBody(req);
         return sendJson(res, 200, { measurements: estimateBodyMeasurements(body) });
+      }
+
+      // === STAGE 1: DIGITAL TWIN BUILDER (CANONICAL STUDIO TWIN + META SAM 3D BODY + TRELLIS 2) ===
+      if (pathname === '/api/twin/canonical' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const profile = store.getProfile();
+        // Allow direct custom studio photo upload as Canonical Twin
+        if (body.customCanonicalDataUrl && typeof body.customCanonicalDataUrl === 'string' && body.customCanonicalDataUrl.startsWith('data:image/')) {
+          const digitalTwin = store.updateDigitalTwin({
+            canonicalTwinDataUrl: body.customCanonicalDataUrl,
+            canonicalTwinModel: 'user-uploaded-studio-photo'
+          });
+          return sendJson(res, 200, { digitalTwin, durationMs: 0 });
+        }
+
+        const result = await buildCanonicalStudioTwin({
+          profile,
+          model: body.model || 'fal-ai/nano-banana-pro/edit',
+          savedSecrets: store.secrets
+        });
+        const digitalTwin = store.updateDigitalTwin({
+          canonicalTwinDataUrl: result.canonicalTwinDataUrl,
+          canonicalTwinModel: result.canonicalTwinModel
+        });
+        return sendJson(res, 200, { digitalTwin, durationMs: result.durationMs });
+      }
+
+      if (pathname === '/api/twin/sam3d' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const profile = store.getProfile();
+        const twin = store.getDigitalTwin();
+        const sourceImageDataUrl =
+          body.source === 'body'
+            ? profile.bodyPhotoDataUrl || profile.photoDataUrl
+            : twin.canonicalTwinDataUrl || profile.bodyPhotoDataUrl || profile.photoDataUrl;
+
+        const sam3d = await buildSam3DBodyMesh({
+          sourceImageDataUrl,
+          savedSecrets: store.secrets
+        });
+        const digitalTwin = store.updateDigitalTwin({ sam3d });
+        return sendJson(res, 200, { digitalTwin, sam3d });
+      }
+
+      if (pathname === '/api/twin/trellis' && method === 'POST') {
+        const twin = store.getDigitalTwin();
+        const profile = store.getProfile();
+        const sourceImageDataUrl = twin.canonicalTwinDataUrl || profile.bodyPhotoDataUrl || profile.photoDataUrl;
+        const textured3d = await buildTextured3DAvatar({
+          sourceImageDataUrl,
+          savedSecrets: store.secrets
+        });
+        const digitalTwin = store.updateDigitalTwin({ textured3d });
+        return sendJson(res, 200, { digitalTwin, textured3d });
       }
 
       // === OWNED CLOTHES FIT ANCHORS (IN-CONTEXT LEARNING) ===
@@ -195,7 +258,7 @@ export function createAppServer({ publicDir, dataDir }) {
         return sendJson(res, 200, { evaluation });
       }
 
-      // === AI TRY-ON GENERATION (MULTI-REFERENCE + 3D BLUEPRINT/DEPTH + OWNED ANCHORS) ===
+      // === STAGE 2: FACE-LOCKED GARMENT PROJECTION ONTO REALISTIC TWIN ===
       if (pathname === '/api/tryon/generate' && method === 'POST') {
         const body = await readJsonBody(req);
         const pack = getPackById(body.packId);
@@ -203,6 +266,7 @@ export function createAppServer({ publicDir, dataDir }) {
         const sizes = body.sizes || {};
         const scenePreset = SCENE_PRESETS.find((s) => s.id === body.sceneId) || SCENE_PRESETS[0];
         const profile = store.getProfile();
+        const twin = store.getDigitalTwin();
         const mergedGarments = getMergedGarments();
 
         const outfitReport = evaluateOutfit(pack, items, sizes, profile, {
@@ -223,11 +287,13 @@ export function createAppServer({ publicDir, dataDir }) {
           pack,
           outfitReport,
           scenePreset,
-          userPhotoDataUrl: body.userPhotoDataUrl ?? profile.photoDataUrl,
+          canonicalTwinDataUrl: body.useCanonicalTwin === false ? null : twin.canonicalTwinDataUrl,
+          facePhotoDataUrl: profile.facePhotoDataUrl,
+          bodyPhotoDataUrl: body.userPhotoDataUrl ?? profile.bodyPhotoDataUrl ?? profile.photoDataUrl,
           garmentPhotoDataUrl: body.garmentPhotoDataUrl || null,
           blueprintPngDataUrl: body.blueprintPngDataUrl || null,
           depthMapPngDataUrl: body.depthMapPngDataUrl || null,
-          includeBlueprint3D: body.includeBlueprint3D !== false,
+          includeBlueprint3D: Boolean(body.includeBlueprint3D), // OFF by default for RGB models!
           includeOwnedAnchors: body.includeOwnedAnchors !== false,
           ownedAnchors: store.state.ownedAnchors || [],
           garmentRefs: store.state.garmentRefs || {},
@@ -260,7 +326,7 @@ export function createAppServer({ publicDir, dataDir }) {
         });
       }
 
-      // === SIDE-BY-SIDE SIZE COMPARE (WITH DUAL 3D BLUEPRINTS!) ===
+      // === SIDE-BY-SIDE SIZE COMPARE ===
       if (pathname === '/api/tryon/compare' && method === 'POST') {
         const body = await readJsonBody(req);
         const pack = getPackById(body.packId);
@@ -271,6 +337,7 @@ export function createAppServer({ publicDir, dataDir }) {
         const sizeB = body.sizeB || 'XL';
         const scenePreset = SCENE_PRESETS.find((s) => s.id === body.sceneId) || SCENE_PRESETS[0];
         const profile = store.getProfile();
+        const twin = store.getDigitalTwin();
         const mergedGarments = getMergedGarments();
 
         const sizesA = { ...baseSizes, [compareSlot]: sizeA };
@@ -295,11 +362,13 @@ export function createAppServer({ publicDir, dataDir }) {
             pack,
             outfitReport: evalA,
             scenePreset,
-            userPhotoDataUrl: profile.photoDataUrl,
+            canonicalTwinDataUrl: body.useCanonicalTwin === false ? null : twin.canonicalTwinDataUrl,
+            facePhotoDataUrl: profile.facePhotoDataUrl,
+            bodyPhotoDataUrl: profile.bodyPhotoDataUrl ?? profile.photoDataUrl,
             garmentPhotoDataUrl: body.garmentPhotoDataUrl || null,
             blueprintPngDataUrl: body.blueprintAPngDataUrl || null,
             depthMapPngDataUrl: body.depthMapAPngDataUrl || null,
-            includeBlueprint3D: body.includeBlueprint3D !== false,
+            includeBlueprint3D: Boolean(body.includeBlueprint3D),
             includeOwnedAnchors: body.includeOwnedAnchors !== false,
             ownedAnchors: store.state.ownedAnchors || [],
             garmentRefs: store.state.garmentRefs || {},
@@ -312,11 +381,13 @@ export function createAppServer({ publicDir, dataDir }) {
             pack,
             outfitReport: evalB,
             scenePreset,
-            userPhotoDataUrl: profile.photoDataUrl,
+            canonicalTwinDataUrl: body.useCanonicalTwin === false ? null : twin.canonicalTwinDataUrl,
+            facePhotoDataUrl: profile.facePhotoDataUrl,
+            bodyPhotoDataUrl: profile.bodyPhotoDataUrl ?? profile.photoDataUrl,
             garmentPhotoDataUrl: body.garmentPhotoDataUrl || null,
             blueprintPngDataUrl: body.blueprintBPngDataUrl || null,
             depthMapPngDataUrl: body.depthMapBPngDataUrl || null,
-            includeBlueprint3D: body.includeBlueprint3D !== false,
+            includeBlueprint3D: Boolean(body.includeBlueprint3D),
             includeOwnedAnchors: body.includeOwnedAnchors !== false,
             ownedAnchors: store.state.ownedAnchors || [],
             garmentRefs: store.state.garmentRefs || {},

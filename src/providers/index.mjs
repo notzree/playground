@@ -1,4 +1,4 @@
-// Pluggable Multi-Provider Try-On Dispatcher + Multi-Reference Context Manifest Builder
+// Pluggable Multi-Provider Try-On Dispatcher + Photographic Reference Manifest Builder
 
 import { compileTryOnPrompt } from '../sizingEngine.mjs';
 import { renderDemoTryOnSvg } from './demoRenderer.mjs';
@@ -8,40 +8,43 @@ export const PROVIDER_CATALOG = [
   {
     id: 'demo',
     name: 'Demo Studio (Instant)',
-    tagline: 'Zero-API-key 3D blueprint & parametric silhouette — instant M vs XL & crop checks.',
+    tagline: 'Zero-API-key sizing preview — switch to fal.ai (Nano Banana Pro / Seedream / Kling) for photoreal try-on.',
     requiresKey: false,
     models: [
-      { id: 'parametric-fit-twin-v1', label: 'Parametric 3D Fit Twin (Free · Instant)' }
-    ]
-  },
-  {
-    id: 'gemini',
-    name: 'Google Gemini Image',
-    tagline: 'Best all-around multi-image fusion: user photo + 3D blueprint + owned-clothes anchors + garment refs.',
-    requiresKey: true,
-    envVar: 'GEMINI_API_KEY',
-    models: [
-      { id: 'gemini-3-pro-image-preview', label: 'Gemini 3 Pro Image (Up to 14 refs · Best Context)' },
-      { id: 'gemini-2.5-flash-image', label: 'Gemini 2.5 Flash Image (Fast · Up to 4 refs · ~$0.03)' }
+      { id: 'parametric-fit-twin-v1', label: 'Demo Sizing Preview (Free · Instant)' }
     ]
   },
   {
     id: 'fal',
-    name: 'fal.ai (FLUX Multi / Depth / FASHN)',
-    tagline: 'FLUX Kontext Multi for multi-ref outfits, FLUX Depth for strict 3D Z-buffer crop lock, or FASHN v1.6.',
+    name: 'fal.ai (All-in-One Frontier Hub)',
+    tagline: 'Single FAL_KEY unlocks Nano Banana Pro, Seedream 5.5, Kling Kolors VTON, FASHN v1.6, SAM 3D Body & FLUX.',
     requiresKey: true,
     envVar: 'FAL_KEY',
     models: [
-      { id: 'fal-ai/flux-pro/kontext/max/multi', label: 'FLUX Kontext Max Multi (Multi-Ref Editorial)' },
-      { id: 'fal-ai/flux-pro/v1/depth', label: 'FLUX Pro Depth (Strict 3D Depth Map Lock)' },
+      { id: 'fal-ai/nano-banana-pro/edit', label: 'Nano Banana Pro Edit (Recommended · Best Face Lock · 14 refs)' },
+      { id: 'bytedance/seedream/v5.5/edit', label: 'Seedream 5.5 Edit (Elite Fashion Swaps · 14 refs)' },
+      { id: 'fal-ai/kling/v1-5/kolors-virtual-try-on', label: 'Kling Kolors v1.5 VTON (Pixel-Exact Face + 1 Garment)' },
+      { id: 'fal-ai/fashn/tryon/v1.6', label: 'FASHN v1.6 VTON (Strict Garment Fidelity + 1 Garment)' },
       { id: 'fal-ai/flux-2/edit', label: 'FLUX.2 Edit (Photoreal Multi-Ref)' },
-      { id: 'fal-ai/fashn/tryon/v1.6', label: 'FASHN v1.6 (Single-Garment Strict VTON)' }
+      { id: 'fal-ai/flux-pro/kontext/max/multi', label: 'FLUX Kontext Max Multi (Legacy)' },
+      { id: 'fal-ai/flux-pro/v1/depth', label: 'FLUX Pro Depth (Strict Depth Map Only)' }
+    ]
+  },
+  {
+    id: 'gemini',
+    name: 'Google Gemini Image (Direct)',
+    tagline: 'Direct Gemini API — multi-image fusion with Canonical Twin + Face Lock + Garment Refs + Owned Anchors.',
+    requiresKey: true,
+    envVar: 'GEMINI_API_KEY',
+    models: [
+      { id: 'gemini-3-pro-image-preview', label: 'Gemini 3 Pro Image (Up to 14 refs · Best Context)' },
+      { id: 'gemini-2.5-flash-image', label: 'Gemini 2.5 Flash Image (Fast · Up to 4 refs)' }
     ]
   },
   {
     id: 'openai',
-    name: 'OpenAI GPT Image',
-    tagline: 'Strong multi-image edits (image[]), graphic/logo fidelity, and structured crop/layering rules.',
+    name: 'OpenAI GPT Image (Direct)',
+    tagline: 'Multi-image FormData edits (image[]), strong graphics/logos and layered outfit following.',
     requiresKey: true,
     envVar: 'OPENAI_API_KEY',
     models: [
@@ -80,13 +83,16 @@ export function getProviderStatuses(settings = {}, savedSecrets = {}) {
 }
 
 /**
- * Assemble the ordered multi-image reference manifest sent to frontier image models.
- * Order reflects priority so lower-ref-limit models (e.g. 4 refs) always receive the highest-leverage anchors first.
+ * Assemble the ordered photographic reference manifest for Stage-2 Garment Projection.
+ * IMPORTANT: Never injects low-poly clay renders into RGB models (Nano Banana / Seedream / FLUX)
+ * unless explicitly requested via `includeBlueprint3D: true`.
  */
 export function buildReferenceManifest({
-  userPhotoDataUrl,
-  blueprintPngDataUrl,
-  includeBlueprint3D = true,
+  canonicalTwinDataUrl = null,
+  facePhotoDataUrl = null,
+  bodyPhotoDataUrl = null,
+  blueprintPngDataUrl = null,
+  includeBlueprint3D = false,
   includeOwnedAnchors = true,
   ownedAnchors = [],
   outfitReport,
@@ -95,27 +101,34 @@ export function buildReferenceManifest({
 }) {
   const manifest = [];
 
-  // 1. User identity photo (highest priority)
-  if (isRasterDataUrl(userPhotoDataUrl)) {
+  // 1. Canonical Photorealistic Studio Twin (best full-body canvas!) OR raw body photo fallback
+  if (isRasterDataUrl(canonicalTwinDataUrl)) {
     manifest.push({
-      role: 'USER_IDENTITY',
-      label: 'User Photo',
-      dataUrl: userPhotoDataUrl,
-      description: 'The target user. Strictly preserve their face, hairstyle, skin tone, proportions, and natural identity.'
+      role: 'CANONICAL_TWIN',
+      label: 'Studio Twin',
+      dataUrl: canonicalTwinDataUrl,
+      description: 'Clean head-to-toe studio photograph of the exact user. Preserve their exact face, ethnicity, hairstyle, skin tone, and athletic body build, and COMPLETELY REPLACE their neutral base white tee / dark pants with the target outfit.'
+    });
+  } else if (isRasterDataUrl(bodyPhotoDataUrl)) {
+    manifest.push({
+      role: 'USER_BODY',
+      label: 'Body Ref',
+      dataUrl: bodyPhotoDataUrl,
+      description: 'Real body physique and build reference of the target user. Preserve their real body proportions and skin tone, but COMPLETELY REMOVE original gym/casual clothing, hats, phones, and background clutter.'
     });
   }
 
-  // 2. 3D Parametric Fit Blueprint (exact crop line, boxy width, shoulder drop, hem break)
-  if (includeBlueprint3D && isRasterDataUrl(blueprintPngDataUrl)) {
+  // 2. Unobstructed Close-Up Face Reference (CRITICAL identity lock!)
+  if (isRasterDataUrl(facePhotoDataUrl)) {
     manifest.push({
-      role: 'BLUEPRINT_3D',
-      label: '3D Fit Blueprint',
-      dataUrl: blueprintPngDataUrl,
-      description: 'Parametric 3D mannequin scaled to the user’s exact cm measurements wearing exact-dimension garment shells. Follow the exact hem heights, crop line above waistband, boxy chest width, shoulder drop, and trouser stack shown here, rendered as a real photograph (not 3D CGI).'
+      role: 'USER_FACE_CLOSEUP',
+      label: 'Face Lock',
+      dataUrl: facePhotoDataUrl,
+      description: 'Unobstructed close-up face reference of the EXACT target user. Match their face 1-to-1 (exact ethnicity, eyes, nose, lips, jawline, eyebrows, hair, and skin tone). Never substitute a generic model face.'
     });
   }
 
-  // 3. Target Garment Product Flat-Lay & On-Model Reference Photos (prioritize active top/outerwear/bottom)
+  // 3. Target Garment Product Flat-Lay & On-Model Photos
   const slotPriority = ['top', 'outerwear', 'bottom', 'footwear', 'accessory'];
   const slots = outfitReport?.slots || {};
   for (const slot of slotPriority) {
@@ -132,7 +145,7 @@ export function buildReferenceManifest({
         slot,
         label: `${slot.toUpperCase()} Flat-Lay`,
         dataUrl: prodImg,
-        description: `Product reference photo for ${slot.toUpperCase()}: ${g.brand} "${g.name}" (${g.color}, ${g.fabric}). Match its exact fabric texture, color wash, collar, hardware, and graphics.`
+        description: `Product reference photo for ${slot.toUpperCase()}: ${g.brand} "${g.name}" (${g.color}, ${g.fabric}). Copy its exact color wash, fabric texture, collar, seams, and graphics.`
       });
     }
 
@@ -141,24 +154,23 @@ export function buildReferenceManifest({
       const ms = refs.modelStats || {};
       const statStr = ms.heightCm || ms.weightKg || ms.wearingSize
         ? ` (Reference model stats: ${[ms.heightCm && `${ms.heightCm}cm`, ms.weightKg && `${ms.weightKg}kg`, ms.wearingSize && `wearing ${ms.wearingSize}`].filter(Boolean).join(', ')})`
-        : ' (Reference model stats unknown — use for drape & garment detail only, anchor exact length to the 3D Blueprint and user measurements)';
+        : ' (Use for garment drape/cut only; anchor exact length to the user measurements)';
       manifest.push({
         role: 'GARMENT_ON_MODEL',
         slot,
         label: `${slot.toUpperCase()} On-Model`,
         dataUrl: modelImg,
-        description: `On-model photo of ${slot.toUpperCase()} "${g.name}" showing fabric drape and structure${statStr}.`
+        description: `On-model photo of ${slot.toUpperCase()} "${g.name}" showing how the fabric hangs and drapes${statStr}.`
       });
     }
   }
 
-  // Ad-hoc uploaded garment ref in studio (legacy / quick attach)
   if (isRasterDataUrl(adHocGarmentPhoto)) {
     manifest.push({
       role: 'GARMENT_PRODUCT',
       label: 'Quick Garment Ref',
       dataUrl: adHocGarmentPhoto,
-      description: 'Target garment reference photo uploaded in Fit Studio. Preserve its exact color, fabric weight, print, and silhouette.'
+      description: 'Target garment reference photo. Preserve its exact color, texture, print, and silhouette.'
     });
   }
 
@@ -179,9 +191,19 @@ export function buildReferenceManifest({
         slot: anchor.slot,
         label: `Owned: ${anchor.label}`,
         dataUrl: anchor.photoDataUrl,
-        description: `IN-CONTEXT FIT ANCHOR — Real photo of the user wearing their own ${anchor.slot} ("${anchor.label}"${mParts ? `; known dimensions: ${mParts}` : ''}).${anchor.fitNote ? ` User note: "${anchor.fitNote}".` : ''} Calibrate how real garment lengths sit on this user's body from this photo, then apply the exact cm delta for the target outfit.`
+        description: `IN-CONTEXT FIT ANCHOR — Real photo of the user wearing their own ${anchor.slot} ("${anchor.label}"${mParts ? `; dimensions: ${mParts}` : ''}).${anchor.fitNote ? ` User note: "${anchor.fitNote}".` : ''} Calibrate real garment lengths on their torso/legs from this photo, then apply the exact cm delta for the target piece.`
       });
     }
+  }
+
+  // 5. Optional structural blueprint (OFF by default for RGB models so clay never contaminates photoreal faces/shoulders!)
+  if (includeBlueprint3D && isRasterDataUrl(blueprintPngDataUrl)) {
+    manifest.push({
+      role: 'BLUEPRINT_3D',
+      label: '3D Crop Guide',
+      dataUrl: blueprintPngDataUrl,
+      description: 'Geometric proportion reference only (hem height / crop line). Ignore its clay texture completely — keep 100% real human face and photography from the Studio Twin and Face Lock images.'
+    });
   }
 
   return manifest;
@@ -191,11 +213,14 @@ export async function runTryOnGeneration({
   pack,
   outfitReport,
   scenePreset,
-  userPhotoDataUrl,
-  garmentPhotoDataUrl,
+  canonicalTwinDataUrl = null,
+  facePhotoDataUrl = null,
+  bodyPhotoDataUrl = null,
+  userPhotoDataUrl = null, // legacy alias
+  garmentPhotoDataUrl = null,
   blueprintPngDataUrl = null,
   depthMapPngDataUrl = null,
-  includeBlueprint3D = true,
+  includeBlueprint3D = false,
   includeOwnedAnchors = true,
   ownedAnchors = [],
   garmentRefs = {},
@@ -205,9 +230,12 @@ export async function runTryOnGeneration({
   sizeBadge
 }) {
   const startedAt = Date.now();
+  const effectiveBody = bodyPhotoDataUrl || userPhotoDataUrl;
 
   const referenceManifest = buildReferenceManifest({
-    userPhotoDataUrl,
+    canonicalTwinDataUrl,
+    facePhotoDataUrl,
+    bodyPhotoDataUrl: effectiveBody,
     blueprintPngDataUrl,
     includeBlueprint3D,
     includeOwnedAnchors,
@@ -222,7 +250,9 @@ export async function runTryOnGeneration({
     outfitReport,
     scenePreset,
     referenceManifest,
-    hasUserPhoto: Boolean(userPhotoDataUrl),
+    hasUserPhoto: Boolean(canonicalTwinDataUrl || facePhotoDataUrl || effectiveBody),
+    hasCanonicalTwin: Boolean(canonicalTwinDataUrl),
+    hasFaceCloseUp: Boolean(facePhotoDataUrl),
     hasBlueprint3D: Boolean(includeBlueprint3D && blueprintPngDataUrl)
   });
 
@@ -267,21 +297,17 @@ export async function runTryOnGeneration({
   }
 
   if (!result) {
-    // In Demo Studio, prefer the real 3D Blueprint PNG when provided by the browser; otherwise server SVG fallback
-    const imageDataUrl =
-      includeBlueprint3D && isRasterDataUrl(blueprintPngDataUrl)
-        ? blueprintPngDataUrl
-        : renderDemoTryOnSvg({
-            pack,
-            outfitReport,
-            scenePreset,
-            userPhotoDataUrl,
-            sizeBadge
-          });
+    const imageDataUrl = renderDemoTryOnSvg({
+      pack,
+      outfitReport,
+      scenePreset,
+      userPhotoDataUrl: facePhotoDataUrl || effectiveBody,
+      sizeBadge
+    });
     result = {
       imageDataUrl,
       provider: 'demo',
-      model: isRasterDataUrl(blueprintPngDataUrl) ? 'parametric-3d-blueprint' : 'parametric-fit-twin-v1',
+      model: 'parametric-fit-twin-v1',
       refsUsed: referenceManifest.length
     };
   }

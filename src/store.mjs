@@ -125,7 +125,15 @@ function createInitialStore() {
     ownedAnchors: [],
     // User-created custom garments & per-garment reference media (flat-lay + on-model photos + optional model stats)
     customGarments: {},
-    garmentRefs: {}
+    garmentRefs: {},
+    // Stage-1 Digital Twin assets (Canonical Photorealistic Studio Twin + Meta SAM 3D Body mesh + optional Trellis 2 textured 3D)
+    digitalTwin: {
+      canonicalTwinDataUrl: null,
+      canonicalTwinModel: null,
+      sam3d: null,
+      textured3d: null,
+      builtAt: null
+    }
   };
 }
 
@@ -140,6 +148,15 @@ export class FitDropStore {
     if (!Array.isArray(this.state.ownedAnchors)) this.state.ownedAnchors = [];
     if (!this.state.customGarments || typeof this.state.customGarments !== 'object') this.state.customGarments = {};
     if (!this.state.garmentRefs || typeof this.state.garmentRefs !== 'object') this.state.garmentRefs = {};
+    if (!this.state.digitalTwin || typeof this.state.digitalTwin !== 'object') {
+      this.state.digitalTwin = {
+        canonicalTwinDataUrl: null,
+        canonicalTwinModel: null,
+        sam3d: null,
+        textured3d: null,
+        builtAt: null
+      };
+    }
     this.secrets = this.#loadJson(this.secretsPath, () => ({}));
   }
 
@@ -177,6 +194,12 @@ export class FitDropStore {
 
   updateProfile(patch) {
     const merged = { ...this.state.profile, ...patch };
+    // Keep legacy photoDataUrl and bodyPhotoDataUrl synced cleanly
+    if ('bodyPhotoDataUrl' in patch && !('photoDataUrl' in patch)) {
+      merged.photoDataUrl = patch.bodyPhotoDataUrl;
+    } else if ('photoDataUrl' in patch && !('bodyPhotoDataUrl' in patch)) {
+      merged.bodyPhotoDataUrl = patch.photoDataUrl;
+    }
     // Re-estimate derived body measurements only when caller asks or didn't supply manual overrides
     if (patch.recalculateMeasurements) {
       delete merged.chestCm;
@@ -189,6 +212,20 @@ export class FitDropStore {
     this.state.profile = normalizeProfile(merged);
     this.saveState();
     return this.state.profile;
+  }
+
+  getDigitalTwin() {
+    return this.state.digitalTwin;
+  }
+
+  updateDigitalTwin(patch = {}) {
+    this.state.digitalTwin = {
+      ...this.state.digitalTwin,
+      ...patch,
+      builtAt: new Date().toISOString()
+    };
+    this.saveState();
+    return this.state.digitalTwin;
   }
 
   updateProviderSettings({ provider, model, geminiApiKey, falApiKey, openaiApiKey }) {

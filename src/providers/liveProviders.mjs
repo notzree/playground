@@ -1,13 +1,12 @@
 // Live Frontier AI Image Generation Providers (Zero-dependency Node 22 fetch)
-// Supports multi-reference image manifests including:
-//   - User identity photo
-//   - 3D Parametric Fit Blueprint PNG & Z-Buffer Depth Map PNG
-//   - Owned-Clothes Fit Anchor photos (in-context learning)
-//   - Target garment flat-lay + on-model photos
+// Supports:
+//  - fal.ai: Nano Banana Pro Edit, Seedream 5.5 Edit, Kling Kolors VTON, FASHN v1.6, FLUX Kontext Multi, FLUX Depth, FLUX.2 Edit
+//  - Google Gemini Image API direct
+//  - OpenAI GPT Image API direct (multi-image `image[]` edits)
 
 import { createHash } from 'node:crypto';
 
-function parseDataUrl(dataUrl) {
+export function parseDataUrl(dataUrl) {
   if (!dataUrl || typeof dataUrl !== 'string') return null;
   const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
   if (!match) return null;
@@ -18,11 +17,10 @@ function parseDataUrl(dataUrl) {
 const falUploadCache = new Map();
 
 /**
- * Upload a local base64 PNG/JPEG data URL to fal.ai's temporary CDN (fal-cdn-v3)
- * so endpoints that reject inline data URIs (like flux-pro/kontext/max/multi & flux-pro/v1/depth)
- * receive real HTTPS URLs.
+ * Upload a local base64 PNG/JPEG data URL to fal.ai's CDN (fal-cdn-v3)
+ * and return a real HTTPS file_url usable by all fal.ai endpoints.
  */
-async function uploadDataUrlToFal(dataUrl, apiKey, label = 'ref') {
+export async function uploadDataUrlToFal(dataUrl, apiKey, label = 'ref') {
   if (!dataUrl) return null;
   if (/^https?:\/\//i.test(dataUrl)) return dataUrl;
 
@@ -74,25 +72,31 @@ async function uploadDataUrlToFal(dataUrl, apiKey, label = 'ref') {
   }
 
   falUploadCache.set(cacheKey, file_url);
-  if (falUploadCache.size > 60) {
+  if (falUploadCache.size > 80) {
     const firstKey = falUploadCache.keys().next().value;
     falUploadCache.delete(firstKey);
   }
   return file_url;
 }
 
+export async function fetchUrlAsDataUrl(url) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(45_000) });
+  if (!res.ok) throw new Error(`Failed to fetch generated image (${res.status})`);
+  const mime = res.headers.get('content-type') || 'image/jpeg';
+  const buf = Buffer.from(await res.arrayBuffer());
+  return `data:${mime.split(';')[0]};base64,${buf.toString('base64')}`;
+}
+
 /**
- * 1. Google Gemini Image API (Nano Banana / Gemini 2.5 Flash Image / Gemini 3 Pro Image)
- * Sends interleaved labeled reference images (User + 3D Blueprint + Owned Anchors + Garment Refs).
+ * 1. Google Gemini Image API Direct (Gemini 3 Pro Image / Gemini 2.5 Flash Image)
  */
 export async function generateWithGemini({ prompt, referenceManifest = [], model, apiKey }) {
   if (!apiKey) {
     throw new Error('Missing GEMINI_API_KEY. Add it in Twin & AI Settings or .env to use Google Gemini Image.');
   }
-  const resolvedModel = model || 'gemini-2.5-flash-image';
+  const resolvedModel = model || 'gemini-3-pro-image-preview';
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(resolvedModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-  // Gemini 3 Pro supports up to 14 refs; Flash Image stays sharpest with up to 4 priority refs
   const maxRefs = resolvedModel.includes('3-pro') ? 10 : 4;
   const selectedRefs = referenceManifest.slice(0, maxRefs);
 
@@ -114,7 +118,7 @@ export async function generateWithGemini({ prompt, referenceManifest = [], model
         responseModalities: ['TEXT', 'IMAGE']
       }
     }),
-    signal: AbortSignal.timeout(100_000)
+    signal: AbortSignal.timeout(110_000)
   });
 
   const payload = await response.json().catch(() => ({}));
@@ -142,8 +146,13 @@ export async function generateWithGemini({ prompt, referenceManifest = [], model
 }
 
 /**
- * 2. fal.ai (FLUX Kontext Max Multi, FLUX Depth, FLUX.2 Edit, FASHN v1.6)
- * Automatically uploads local PNG/JPEG data URLs to fal-cdn-v3 before invoking fal.run.
+ * 2. fal.ai Unified Multi-Model Dispatcher:
+ *   - fal-ai/nano-banana-pro/edit (Gemini 3 Pro Image on fal.ai — up to 14 refs, BEST face lock!)
+ *   - bytedance/seedream/v5.5/edit (Seedream 5.5 — up to 14 refs, elite outfit swaps!)
+ *   - fal-ai/kling/v1-5/kolors-virtual-try-on (Strict single-garment VTON onto Canonical Studio Twin)
+ *   - fal-ai/fashn/tryon/v1.6 (Strict single-garment VTON onto Canonical Studio Twin)
+ *   - fal-ai/flux-pro/kontext/max/multi & fal-ai/flux-2/edit
+ *   - fal-ai/flux-pro/v1/depth (Strict 3D depth map lock)
  */
 export async function generateWithFal({
   prompt,
@@ -156,24 +165,45 @@ export async function generateWithFal({
     throw new Error('Missing FAL_KEY. Add it in Twin & AI Settings or .env to use fal.ai.');
   }
 
-  let resolvedModel = model || 'fal-ai/flux-pro/kontext/max/multi';
+  let resolvedModel = model || 'fal-ai/nano-banana-pro/edit';
   let body;
   let refsUsed = 0;
 
-  const userRef = referenceManifest.find((r) => r.role === 'USER_IDENTITY');
+  const twinOrBodyRef =
+    referenceManifest.find((r) => r.role === 'CANONICAL_TWIN') ||
+    referenceManifest.find((r) => r.role === 'USER_BODY');
   const garmentRef =
     referenceManifest.find((r) => r.role === 'GARMENT_PRODUCT') ||
     referenceManifest.find((r) => r.role === 'GARMENT_ON_MODEL');
 
-  if (resolvedModel.includes('fashn')) {
-    if (!userRef) {
-      throw new Error('FASHN v1.6 requires your body photo in Twin & AI. Upload a photo or use FLUX Kontext Multi.');
+  // A. Dedicated VTON: Kling Kolors v1.5
+  if (resolvedModel.includes('kolors-virtual-try-on')) {
+    if (!twinOrBodyRef) {
+      throw new Error('Kling Kolors VTON requires a Studio Twin or Full-Body Photo in Twin & AI.');
     }
     if (!garmentRef) {
-      throw new Error('FASHN v1.6 requires a garment product/model photo attached to the active slot in Fit Studio.');
+      throw new Error('Kling Kolors VTON requires a garment flat-lay or on-model photo attached to the active piece in Fit Studio.');
+    }
+    const [humanUrl, garmentUrl] = await Promise.all([
+      uploadDataUrlToFal(twinOrBodyRef.dataUrl, apiKey, 'human'),
+      uploadDataUrlToFal(garmentRef.dataUrl, apiKey, 'garment')
+    ]);
+    refsUsed = 2;
+    body = {
+      human_image_url: humanUrl,
+      garment_image_url: garmentUrl
+    };
+  }
+  // B. Dedicated VTON: FASHN v1.6
+  else if (resolvedModel.includes('fashn')) {
+    if (!twinOrBodyRef) {
+      throw new Error('FASHN v1.6 requires a Studio Twin or Full-Body Photo in Twin & AI.');
+    }
+    if (!garmentRef) {
+      throw new Error('FASHN v1.6 requires a garment flat-lay or on-model photo attached to the active piece in Fit Studio.');
     }
     const [modelUrl, garmentUrl] = await Promise.all([
-      uploadDataUrlToFal(userRef.dataUrl, apiKey, 'user'),
+      uploadDataUrlToFal(twinOrBodyRef.dataUrl, apiKey, 'model'),
       uploadDataUrlToFal(garmentRef.dataUrl, apiKey, 'garment')
     ]);
     refsUsed = 2;
@@ -183,9 +213,41 @@ export async function generateWithFal({
       category: 'auto',
       mode: 'quality'
     };
-  } else if (resolvedModel.includes('depth')) {
+  }
+  // C. Google Nano Banana Pro Edit on fal.ai (up to 14 multi-image refs!)
+  else if (resolvedModel.includes('nano-banana')) {
+    const selected = referenceManifest.slice(0, 10);
+    if (!selected.length) {
+      throw new Error('Upload your Face + Body photo (or build your Studio Twin) before running Nano Banana Pro Edit.');
+    }
+    const urls = await Promise.all(selected.map((r, i) => uploadDataUrlToFal(r.dataUrl, apiKey, `nb${i}`)));
+    refsUsed = urls.length;
+    body = {
+      prompt,
+      image_urls: urls,
+      num_images: 1,
+      resolution: '1K'
+    };
+  }
+  // D. ByteDance Seedream Edit on fal.ai (up to 14 multi-image refs!)
+  else if (resolvedModel.includes('seedream')) {
+    const selected = referenceManifest.slice(0, 10);
+    if (!selected.length) {
+      throw new Error('Upload your Face + Body photo (or build your Studio Twin) before running Seedream Edit.');
+    }
+    const urls = await Promise.all(selected.map((r, i) => uploadDataUrlToFal(r.dataUrl, apiKey, `sd${i}`)));
+    refsUsed = urls.length;
+    body = {
+      prompt,
+      image_urls: urls,
+      num_images: 1,
+      enable_safety_checker: true
+    };
+  }
+  // E. FLUX Depth ControlNet
+  else if (resolvedModel.includes('depth')) {
     if (!depthMapPngDataUrl) {
-      throw new Error('FLUX Depth requires the 3D Depth Map from Fit Studio. Ensure 3D Guide is enabled.');
+      throw new Error('FLUX Depth requires the 3D Depth Map. Enable 3D Guide in Fit Studio or switch to Nano Banana Pro.');
     }
     const depthUrl = await uploadDataUrlToFal(depthMapPngDataUrl, apiKey, 'depth3d');
     refsUsed = 1;
@@ -196,10 +258,11 @@ export async function generateWithFal({
       num_inference_steps: 28,
       output_format: 'jpeg'
     };
-  } else if (resolvedModel.includes('kontext/max/multi') || resolvedModel.includes('flux-2/edit')) {
+  }
+  // F. FLUX Kontext Max Multi / FLUX.2 Edit
+  else if (resolvedModel.includes('kontext/max/multi') || resolvedModel.includes('flux-2/edit')) {
     const selected = referenceManifest.slice(0, 4);
     if (selected.length === 0) {
-      // Fallback to pure T2I when no images at all
       resolvedModel = 'fal-ai/flux-pro/v1.1';
       body = { prompt, image_size: 'portrait_4_3', output_format: 'jpeg' };
     } else if (selected.length === 1 && resolvedModel.includes('kontext/max/multi')) {
@@ -208,9 +271,7 @@ export async function generateWithFal({
       refsUsed = 1;
       body = { prompt, image_url: url, aspect_ratio: '3:4', output_format: 'jpeg' };
     } else {
-      const urls = await Promise.all(
-        selected.map((r, i) => uploadDataUrlToFal(r.dataUrl, apiKey, `ref${i}`))
-      );
+      const urls = await Promise.all(selected.map((r, i) => uploadDataUrlToFal(r.dataUrl, apiKey, `ref${i}`)));
       refsUsed = urls.length;
       body = {
         prompt,
@@ -219,8 +280,8 @@ export async function generateWithFal({
         output_format: 'jpeg'
       };
     }
-  } else if (userRef || referenceManifest[0]) {
-    const primary = userRef || referenceManifest[0];
+  } else if (twinOrBodyRef || referenceManifest[0]) {
+    const primary = twinOrBodyRef || referenceManifest[0];
     const url = await uploadDataUrlToFal(primary.dataUrl, apiKey, 'primary');
     refsUsed = 1;
     body = {
@@ -242,18 +303,18 @@ export async function generateWithFal({
       'Content-Type': 'application/json'
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(130_000)
+    signal: AbortSignal.timeout(150_000)
   });
 
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const msg = payload?.detail || payload?.message || payload?.error || `fal.ai returned HTTP ${response.status}`;
+    const msg = payload?.detail || payload?.message || payload?.error || `fal.ai (${resolvedModel}) returned HTTP ${response.status}`;
     throw new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
   }
 
   const remoteUrl = payload?.images?.[0]?.url || payload?.image?.url || payload?.output?.[0]?.url;
   if (!remoteUrl) {
-    throw new Error('fal.ai returned no image URL.');
+    throw new Error(`fal.ai (${resolvedModel}) returned no image URL.`);
   }
 
   const imageDataUrl = await fetchUrlAsDataUrl(remoteUrl);
@@ -266,15 +327,14 @@ export async function generateWithFal({
 }
 
 /**
- * 3. OpenAI GPT Image (gpt-image-1 / gpt-image-1.5)
- * Sends multiple reference images via FormData `image[]` to /v1/images/edits.
+ * 3. OpenAI GPT Image (gpt-image-1.5 / gpt-image-1)
  */
 export async function generateWithOpenAI({ prompt, referenceManifest = [], model, apiKey }) {
   if (!apiKey) {
     throw new Error('Missing OPENAI_API_KEY. Add it in Twin & AI Settings or .env to use OpenAI GPT Image.');
   }
 
-  const resolvedModel = model || 'gpt-image-1';
+  const resolvedModel = model || 'gpt-image-1.5';
   const selected = referenceManifest.slice(0, 6).filter((r) => parseDataUrl(r.dataUrl));
   let response;
 
@@ -296,7 +356,7 @@ export async function generateWithOpenAI({ prompt, referenceManifest = [], model
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}` },
       body: form,
-      signal: AbortSignal.timeout(120_000)
+      signal: AbortSignal.timeout(130_000)
     });
   } else {
     response = await fetch('https://api.openai.com/v1/images/generations', {
@@ -310,7 +370,7 @@ export async function generateWithOpenAI({ prompt, referenceManifest = [], model
         prompt,
         size: '1024x1536'
       }),
-      signal: AbortSignal.timeout(120_000)
+      signal: AbortSignal.timeout(130_000)
     });
   }
 
@@ -335,12 +395,4 @@ export async function generateWithOpenAI({ prompt, referenceManifest = [], model
   }
 
   throw new Error('OpenAI returned no image payload.');
-}
-
-async function fetchUrlAsDataUrl(url) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
-  if (!res.ok) throw new Error(`Failed to fetch generated image (${res.status})`);
-  const mime = res.headers.get('content-type') || 'image/jpeg';
-  const buf = Buffer.from(await res.arrayBuffer());
-  return `data:${mime.split(';')[0]};base64,${buf.toString('base64')}`;
 }
