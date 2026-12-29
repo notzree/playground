@@ -171,7 +171,7 @@ export function createAppServer({ publicDir, dataDir }) {
 
         const result = await buildCanonicalStudioTwin({
           profile,
-          model: body.model || 'fal-ai/nano-banana-pro/edit',
+          model: body.model || 'bytedance/seedream/v5.5/edit',
           savedSecrets: store.secrets
         });
 
@@ -211,7 +211,7 @@ export function createAppServer({ publicDir, dataDir }) {
           currentTwinDataUrl: twin.canonicalTwinDataUrl,
           profile,
           refineNote: body.refineNote,
-          model: body.model || twin.canonicalTwinModel || 'fal-ai/nano-banana-pro/edit',
+          model: body.model || twin.canonicalTwinModel || 'bytedance/seedream/v5.5/edit',
           savedSecrets: store.secrets
         });
         const digitalTwin = store.updateDigitalTwin({
@@ -297,6 +297,7 @@ export function createAppServer({ publicDir, dataDir }) {
 
         const sam3d = await buildSam3DBodyMesh({
           sourceImageDataUrl,
+          profile,
           savedSecrets: store.secrets
         });
         const digitalTwin = store.updateDigitalTwin({ sam3d });
@@ -400,6 +401,7 @@ export function createAppServer({ publicDir, dataDir }) {
           scenePreset,
           poseStyle: body.poseStyle || 'editorial',
           visionProfile: profile.visionProfile || null,
+          bodyLandmarks: twin.sam3d?.meshAnalysis?.landmarksFromTop || null,
           canonicalTwinDataUrl: body.useCanonicalTwin === false ? null : twin.canonicalTwinDataUrl,
           facePhotoDataUrl: profile.facePhotoDataUrl,
           bodyPhotoDataUrl: body.userPhotoDataUrl ?? profile.bodyPhotoDataUrl ?? profile.photoDataUrl,
@@ -477,6 +479,7 @@ export function createAppServer({ publicDir, dataDir }) {
             scenePreset,
             poseStyle: 'fitcheck',
             visionProfile: profile.visionProfile || null,
+            bodyLandmarks: twin.sam3d?.meshAnalysis?.landmarksFromTop || null,
             canonicalTwinDataUrl: body.useCanonicalTwin === false ? null : twin.canonicalTwinDataUrl,
             facePhotoDataUrl: profile.facePhotoDataUrl,
             bodyPhotoDataUrl: profile.bodyPhotoDataUrl ?? profile.photoDataUrl,
@@ -498,6 +501,7 @@ export function createAppServer({ publicDir, dataDir }) {
             scenePreset,
             poseStyle: 'fitcheck',
             visionProfile: profile.visionProfile || null,
+            bodyLandmarks: twin.sam3d?.meshAnalysis?.landmarksFromTop || null,
             canonicalTwinDataUrl: body.useCanonicalTwin === false ? null : twin.canonicalTwinDataUrl,
             facePhotoDataUrl: profile.facePhotoDataUrl,
             bodyPhotoDataUrl: profile.bodyPhotoDataUrl ?? profile.photoDataUrl,

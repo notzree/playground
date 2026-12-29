@@ -4,12 +4,25 @@
 //  2. Garment category, cut/crop proportion, fabric & estimated size chart from 1-2 garment photos
 //  3. Owned-clothes fit calibration notes & dimensions from a photo of the user in clothes they own
 //
-// Runs seamlessly via existing FAL_KEY (fal.run/openrouter/router/vision -> google/gemini-2.5-flash),
+// Runs seamlessly via existing FAL_KEY (fal.run/openrouter/router/vision -> google/gemini-3-flash-preview, fallback anthropic/claude-haiku-4.5),
 // with automatic fallback to direct GEMINI_API_KEY or OPENAI_API_KEY.
 
 import { uploadDataUrlToFal, parseDataUrl } from './liveProviders.mjs';
 import { resolveApiKeys } from './index.mjs';
 import { estimateBodyMeasurements } from '../sizingEngine.mjs';
+
+const FAL_VISION_MODELS = ['google/gemini-3-flash-preview', 'anthropic/claude-haiku-4.5'];
+
+function formatApiError(data, fallbackMessage) {
+  const raw = data?.detail ?? data?.error?.message ?? data?.error ?? data?.message;
+  if (raw == null || raw === '') return fallbackMessage;
+  if (typeof raw === 'string') return raw;
+  try {
+    return JSON.stringify(raw);
+  } catch {
+    return fallbackMessage;
+  }
+}
 
 /**
  * Call a Vision-Language Model with 1+ image data URLs and parse strict JSON output.
@@ -28,25 +41,33 @@ async function callVisionJson({ imageDataUrls = [], systemPrompt, prompt, savedS
     const urls = await Promise.all(
       validImages.map((img, i) => uploadDataUrlToFal(img, keys.fal, `vlm-${i}`))
     );
-    const res = await fetch('https://fal.run/openrouter/router/vision', {
-      method: 'POST',
-      headers: {
-        Authorization: `Key ${keys.fal}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        model: 'google/gemini-2.5-flash',
-        system_prompt: systemPrompt,
-        prompt,
-        image_urls: urls
-      }),
-      signal: AbortSignal.timeout(45_000)
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data?.detail || data?.message || `fal VLM returned HTTP ${res.status}`);
+    let lastError = null;
+    for (const model of FAL_VISION_MODELS) {
+      const res = await fetch('https://fal.run/openrouter/router/vision', {
+        method: 'POST',
+        headers: {
+          Authorization: `Key ${keys.fal}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          model,
+          system_prompt: systemPrompt,
+          prompt,
+          image_urls: urls
+        }),
+        signal: AbortSignal.timeout(45_000)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        rawText = data?.output || data?.text || data?.response || '';
+        lastError = null;
+        break;
+      }
+      lastError = new Error(formatApiError(data, `fal VLM (${model}) returned HTTP ${res.status}`));
     }
-    rawText = data?.output || data?.text || data?.response || '';
+    if (lastError) {
+      throw lastError;
+    }
   }
   // Route 2: Direct Google Gemini API
   else if (keys.gemini) {
@@ -71,7 +92,7 @@ async function callVisionJson({ imageDataUrls = [], systemPrompt, prompt, savedS
     );
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data?.error?.message || `Gemini VLM returned HTTP ${res.status}`);
+      throw new Error(formatApiError(data, `Gemini VLM returned HTTP ${res.status}`));
     }
     rawText = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('\n') || '';
   }
@@ -99,7 +120,7 @@ async function callVisionJson({ imageDataUrls = [], systemPrompt, prompt, savedS
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data?.error?.message || `OpenAI VLM returned HTTP ${res.status}`);
+      throw new Error(formatApiError(data, `OpenAI VLM returned HTTP ${res.status}`));
     }
     rawText = data?.choices?.[0]?.message?.content || '';
   } else {
@@ -149,7 +170,9 @@ export async function analyzeUserBodyAndIdentity({
     `Return ONLY a JSON object matching this exact schema:`,
     `{`,
     `  "identitySummary": "concise 1-sentence facial/hair/ethnicity/glasses/skin-tone description for 1-to-1 identity lock",`,
+    `  "eyewearAndHair": "exact glasses frame shape, bridge, rim thickness, and material/color (or 'none' if no glasses in Image 1), plus exact hair cut, part, color, and volume from Image 1",`,
     `  "physiqueSummary": "concise 1-2 sentence objective description of their real body build, leanness/fullness, shoulder-to-waist shape, and limb proportions",`,
+    `  "upperBodyDetail": "concrete observed deltoid breadth, chest/pectoral fullness, arm muscularity, waist taper, and body-fat look from Image 2 (strictly objective, never biased toward skinny or bulky)",`,
     `  "proportionNotes": "concise note on their real observed head-to-shoulder scale and torso-to-leg balance (or estimated proportionally from height if legs are not visible)",`,
     `  "shortBadge": "3-5 word consumer badge accurately describing their observed build",`,
     `  "inferredBuild": "lean" | "athletic" | "average" | "broad" | "curvy",`,
@@ -171,7 +194,9 @@ export async function analyzeUserBodyAndIdentity({
     return {
       source: 'vlm',
       identitySummary: String(parsed.identitySummary || '').trim(),
+      eyewearAndHair: String(parsed.eyewearAndHair || '').trim(),
       physiqueSummary: String(parsed.physiqueSummary || '').trim(),
+      upperBodyDetail: String(parsed.upperBodyDetail || '').trim(),
       proportionNotes: String(parsed.proportionNotes || '').trim(),
       shortBadge: String(parsed.shortBadge || 'Proportions inferred').trim(),
       inferredBuild: ['lean', 'athletic', 'average', 'broad', 'curvy'].includes(parsed.inferredBuild)
@@ -193,7 +218,9 @@ export async function analyzeUserBodyAndIdentity({
       source: 'fallback',
       error: err.message === 'NO_VLM_KEY' ? null : err.message,
       identitySummary: '',
+      eyewearAndHair: '',
       physiqueSummary: `Natural ${heightCm}cm, ${weightKg}kg physique matching the user's reference photo without artificial slimming or bulking.`,
+      upperBodyDetail: '',
       proportionNotes: `Natural real-world proportions consistent with a ${heightCm}cm, ${weightKg}kg frame.`,
       shortBadge: 'Auto-estimated proportions',
       inferredBuild: 'average',
@@ -343,6 +370,107 @@ export async function analyzeOwnedFitAnchor({ photoDataUrl, profile, savedSecret
             shoulderCm: clampNum(m.shoulderCm, profile?.shoulderCm ? profile.shoulderCm + 5 : 49, 38, 65)
           }
   };
+}
+
+/**
+ * 4. AUTO-CRITIQUE DRAFT STUDIO TWIN AGAINST FACE REF (IMAGE 1) AND BODY REF (IMAGE 2)
+ * Produces a single surgical refineInstruction when material face, physique, proportion, or studio defects exist.
+ */
+export async function critiqueStudioTwinDraft({
+  facePhotoDataUrl,
+  bodyPhotoDataUrl,
+  draftTwinDataUrl,
+  profile = {},
+  savedSecrets = {}
+}) {
+  if (!facePhotoDataUrl || !bodyPhotoDataUrl || !draftTwinDataUrl) {
+    return {
+      source: 'fallback',
+      needsRefine: false,
+      refineInstruction: '',
+      defects: []
+    };
+  }
+
+  const h = profile?.heightCm || 178;
+  const w = profile?.weightKg || 74;
+
+  const systemPrompt =
+    'You are a strict digital-twin quality auditor for a photorealistic virtual try-on studio. Return ONLY strict valid JSON with no markdown or commentary.';
+
+  const prompt = [
+    `Audit [IMAGE 3 · DRAFT STUDIO TWIN] against the real user's reference photos (${h}cm, ${w}kg):`,
+    `- [IMAGE 1 · CLEAR FACE REF]: exact facial structure, natural skin texture (no airbrushing/softening), exact glasses frame shape/color/thickness (if worn), and exact hairstyle.`,
+    `- [IMAGE 2 · REAL BODY PHYSIQUE REF]: exact shoulder breadth, chest/pectoral fullness, upper-arm musculature, waist taper, and leg proportions.`,
+    `- [IMAGE 3 · DRAFT STUDIO TWIN]: candidate full-body studio avatar wearing matte white tee, dark charcoal trousers, white sneakers on a clean light-gray studio backdrop.`,
+    `Be strictly objective. Flag specifically if Image 3 rendered the torso leaner, narrower-shouldered, or less muscular than Image 2, or softened facial skin texture / drifted glasses geometry vs Image 1, or has framing/prop artifacts (phone, cap, cropped head/feet).`,
+    `Score each dimension 0..5 (5 = near-identical photorealistic fidelity, 4 = minor nitpick, <=3.5 = noticeable discrepancy).`,
+    `Write ONE concrete, surgical refineInstruction (max 220 chars) addressing ONLY the largest real visual discrepancies against Image 1 and Image 2 (or empty string if all dimensions are strong).`,
+    `Return ONLY JSON matching this schema:`,
+    `{`,
+    `  "faceScore": number,`,
+    `  "physiqueScore": number,`,
+    `  "proportionScore": number,`,
+    `  "cleanlinessScore": number,`,
+    `  "defects": ["short concrete defect 1", "short concrete defect 2"],`,
+    `  "refineInstruction": "concise surgical edit instruction <= 220 chars, or empty string"`,
+    `}`
+  ].join('\n');
+
+  try {
+    const parsed = await callVisionJson({
+      imageDataUrls: [facePhotoDataUrl, bodyPhotoDataUrl, draftTwinDataUrl],
+      systemPrompt,
+      prompt,
+      savedSecrets
+    });
+
+    const faceScore = clampScore(parsed.faceScore, 5);
+    const physiqueScore = clampScore(parsed.physiqueScore, 5);
+    const proportionScore = clampScore(parsed.proportionScore, 5);
+    const cleanlinessScore = clampScore(parsed.cleanlinessScore, 5);
+    const defects = Array.isArray(parsed.defects)
+      ? parsed.defects
+          .map((d) => String(d || '').trim())
+          .filter(Boolean)
+          .slice(0, 5)
+      : [];
+    const refineInstruction = String(parsed.refineInstruction || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 220)
+      .trim();
+
+    const needsRefine =
+      Boolean(refineInstruction) &&
+      (faceScore < 3.0 || physiqueScore < 3.0 || proportionScore < 3.0 || cleanlinessScore < 3.0);
+
+    return {
+      source: 'vlm',
+      faceScore,
+      physiqueScore,
+      proportionScore,
+      cleanlinessScore,
+      defects,
+      refineInstruction,
+      needsRefine,
+      critiquedAt: new Date().toISOString()
+    };
+  } catch (err) {
+    return {
+      source: 'fallback',
+      error: err.message === 'NO_VLM_KEY' ? null : err.message,
+      needsRefine: false,
+      refineInstruction: '',
+      defects: []
+    };
+  }
+}
+
+function clampScore(v, fallback) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.round(Math.max(0, Math.min(5, n)) * 10) / 10;
 }
 
 function clampNum(v, fallback, min, max) {
