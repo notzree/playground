@@ -11,7 +11,8 @@ import {
   normalizeProfile
 } from '../src/sizingEngine.mjs';
 import { getPackById, getDefaultPackConfig, SCENE_PRESETS } from '../src/catalog.mjs';
-import { compileCanonicalTwinPrompt } from '../src/providers/twinBuilder.mjs';
+import { compileCanonicalTwinPrompt, compileTwinRefinePrompt } from '../src/providers/twinBuilder.mjs';
+import { analyzeUserBodyAndIdentity } from '../src/providers/visionAnalyzer.mjs';
 import { createAppServer } from '../src/appServer.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -85,9 +86,26 @@ test('Stage-1 Twin prompt and Stage-2 try-on prompt enforce face lock, crop line
     hasBlueprint3D: false
   });
 
-  assert.match(prompt, /NON-NEGOTIABLE IDENTITY LOCK/);
+  assert.match(prompt, /NON-NEGOTIABLE IDENTITY & PHYSIQUE LOCK/);
   assert.match(prompt, /CRITICAL CROP ENFORCEMENT/);
   assert.match(prompt, /IN-CONTEXT FIT CALIBRATION/);
+  assert.match(prompt, /Natural candid editorial street-fashion stance/);
+
+  const refinePrompt = compileTwinRefinePrompt(profile, 'leaner waist, longer legs');
+  assert.match(refinePrompt, /leaner waist, longer legs/);
+});
+
+test('vision body analyzer falls back cleanly to lean estimates when no API keys exist', async () => {
+  const res = await analyzeUserBodyAndIdentity({
+    facePhotoDataUrl: TINY_PNG,
+    bodyPhotoDataUrl: TINY_PNG,
+    heightCm: 178,
+    weightKg: 70,
+    savedSecrets: {}
+  });
+  assert.equal(res.source, 'fallback');
+  assert.equal(res.inferredBuild, 'lean');
+  assert.ok(res.measurements.waistCm > 60);
 });
 
 test('HTTP API supports dual Face+Body onboarding, Canonical Studio Twin, face-locked manifest without clay pollution, and custom garments', async () => {

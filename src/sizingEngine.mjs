@@ -61,6 +61,7 @@ export function normalizeProfile(profile = {}) {
     facePhotoDataUrl: profile.facePhotoDataUrl || null,
     bodyPhotoDataUrl: profile.bodyPhotoDataUrl || profile.photoDataUrl || null,
     photoDataUrl: profile.bodyPhotoDataUrl || profile.photoDataUrl || null,
+    visionProfile: profile.visionProfile || null,
     heightCm: round1(Number(profile.heightCm) || est.heightCm),
     weightKg: round1(Number(profile.weightKg) || est.weightKg),
     build: profile.build || est.build,
@@ -547,6 +548,8 @@ export function compileTryOnPrompt({
   pack,
   outfitReport,
   scenePreset,
+  poseStyle = 'editorial',
+  visionProfile = null,
   referenceManifest = [],
   hasUserPhoto = false,
   hasCanonicalTwin = false,
@@ -582,17 +585,24 @@ export function compileTryOnPrompt({
     }
   }
 
+  const poseDirection =
+    poseStyle === 'fitcheck'
+      ? `Straight-on relaxed fit-check stance facing camera cleanly so garment lengths, shoulder drop, and trouser break are easy to compare.`
+      : `Natural candid editorial street-fashion stance (subtle relaxed weight shift or slight 3/4 turn, relaxed shoulders, one hand loosely by side or casually near pocket — NOT a stiff mugshot posture).`;
+
   return [
     hasCanonicalTwin
-      ? `Generate a single hyper-realistic full-body fashion photograph of the EXACT person shown in the Canonical Studio Twin and Close-Up Face reference images. STRICTLY preserve their exact ethnicity, facial structure, eyes, nose, mouth, hairstyle, skin tone, and athletic body proportions — DO NOT change their face, age, or ethnicity under any circumstance. COMPLETELY REPLACE their neutral base studio clothing with the complete configured outfit below.`
+      ? `Generate a single hyper-realistic 2:3 full-body fashion photograph of the EXACT person shown in the Canonical Studio Twin and Close-Up Face reference images. STRICTLY preserve their exact ethnicity, facial structure, eyes, nose, mouth, hairstyle, glasses (if worn), skin tone, and lean body proportions — DO NOT alter their identity or make them look stockier/heavier. COMPLETELY REPLACE their neutral base studio clothing with the complete configured outfit below.`
       : hasUserPhoto
-        ? `Generate a single hyper-realistic full-body fashion photograph of the EXACT person in the reference image(s). STRICTLY preserve their exact ethnicity, facial features, hairstyle, skin tone, and body build — DO NOT substitute a generic model face. COMPLETELY REPLACE all original clothing (remove any hats, phones, gym shorts, or background clutter from the reference photo) and dress them head-to-toe in the configured outfit below.`
-        : `Generate a single hyper-realistic full-body editorial fashion photograph of a ${heightFt}'${heightIn}" (${p.heightCm}cm, ${p.weightKg}kg, ${p.build} build) person wearing the complete configured outfit below.`,
+        ? `Generate a single hyper-realistic 2:3 full-body fashion photograph of the EXACT person in the reference image(s). STRICTLY preserve their exact ethnicity, facial features, hairstyle, skin tone, and lean body build — DO NOT substitute a generic model face. COMPLETELY REPLACE all original clothing (remove any hats, phones, gym shorts, or background clutter) and dress them head-to-toe in the configured outfit below.`
+        : `Generate a single hyper-realistic 2:3 full-body editorial fashion photograph of a ${heightFt}'${heightIn}" (${p.heightCm}cm, ${p.weightKg}kg, ${p.build} build) person wearing the complete configured outfit below.`,
     ``,
-    ...(hasFaceCloseUp
+    ...(hasFaceCloseUp || visionProfile?.identitySummary
       ? [
-          `NON-NEGOTIABLE IDENTITY LOCK:`,
-          `- Match the user's face 1-to-1 to the Close-Up Face reference image (same eye shape, nose bridge, lips, jawline, hair, and skin tone). No hat, no phone in hand, natural confident gaze.`,
+          `NON-NEGOTIABLE IDENTITY & PHYSIQUE LOCK:`,
+          ...(visionProfile?.identitySummary ? [`- Face/Hair: ${visionProfile.identitySummary}`] : []),
+          ...(visionProfile?.physiqueSummary ? [`- Real Build/Leanness: ${visionProfile.physiqueSummary}`] : []),
+          `- Match the user's face 1-to-1 to the reference photo(s). Natural 7.5-8 head-to-body ratio with proportional legs.`,
           ``
         ]
       : []),
@@ -600,7 +610,7 @@ export function compileTryOnPrompt({
     ...(hasBlueprint3D
       ? [
           `3D DEPTH/PROPORTION STRUCTURE LOCK:`,
-          `- Follow the attached structural depth/silhouette geometry strictly for hem heights and boxy drape, rendered 100% as a real photograph with zero CGI/mannequin artifacts.`,
+          `- Follow the attached structural depth geometry strictly for hem heights and boxy drape, rendered 100% as a real photograph with zero CGI/mannequin artifacts.`,
           ``
         ]
       : []),
@@ -621,9 +631,10 @@ export function compileTryOnPrompt({
     `COMPLETE TARGET OUTFIT (REPLACE ALL BASE CLOTHING COMPLETELY — ZERO SHIRTLESS TORSO OR LEFTOVER SHORTS):`,
     ...garmentLines,
     ``,
-    `SCENE & PHOTOGRAPHY DIRECTION:`,
+    `POSE, SCENE & PHOTOGRAPHY DIRECTION:`,
+    `- ${poseDirection}`,
     `- ${scenePreset?.prompt || 'Full-body street style editorial photograph in natural overcast daylight.'}`,
-    `- Full head-to-toe framing showing footwear and trouser hem break clearly, hands relaxed naturally (no phone).`,
+    `- Full head-to-toe 2:3 vertical framing showing footwear and trouser hem break clearly.`,
     `- Authentic fabric weave, natural creases, gravity folds, and camera grain. Zero AI plastic skin.`
   ].join('\n');
 }

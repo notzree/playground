@@ -226,6 +226,7 @@ export async function generateWithFal({
       prompt,
       image_urls: urls,
       num_images: 1,
+      aspect_ratio: '2:3',
       resolution: '1K'
     };
   }

@@ -16,9 +16,15 @@ import { evaluateOutfit, estimateBodyMeasurements } from './sizingEngine.mjs';
 import { getProviderStatuses, runTryOnGeneration } from './providers/index.mjs';
 import {
   buildCanonicalStudioTwin,
+  refineCanonicalStudioTwin,
   buildSam3DBodyMesh,
   buildTextured3DAvatar
 } from './providers/twinBuilder.mjs';
+import {
+  analyzeUserBodyAndIdentity,
+  analyzeGarmentFromPhotos,
+  analyzeOwnedFitAnchor
+} from './providers/visionAnalyzer.mjs';
 import { FitDropStore } from './store.mjs';
 
 const MIME_TYPES = {
@@ -168,11 +174,116 @@ export function createAppServer({ publicDir, dataDir }) {
           model: body.model || 'fal-ai/nano-banana-pro/edit',
           savedSecrets: store.secrets
         });
+
+        // Persist VLM-inferred body measurements & leanness summary automatically!
+        let updatedProfile = profile;
+        if (result.visionAnalysis) {
+          const va = result.visionAnalysis;
+          updatedProfile = store.updateProfile({
+            build: va.inferredBuild || profile.build,
+            chestCm: va.measurements?.chestCm || profile.chestCm,
+            shoulderCm: va.measurements?.shoulderCm || profile.shoulderCm,
+            waistCm: va.measurements?.waistCm || profile.waistCm,
+            hipCm: va.measurements?.hipCm || profile.hipCm,
+            inseamCm: va.measurements?.inseamCm || profile.inseamCm,
+            visionProfile: va
+          });
+        }
+
+        const digitalTwin = store.updateDigitalTwin({
+          canonicalTwinDataUrl: result.canonicalTwinDataUrl,
+          canonicalTwinModel: result.canonicalTwinModel
+        });
+        return sendJson(res, 200, {
+          digitalTwin,
+          profile: updatedProfile,
+          packs: buildEnrichedPacks(),
+          visionAnalysis: result.visionAnalysis,
+          durationMs: result.durationMs
+        });
+      }
+
+      if (pathname === '/api/twin/refine' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const profile = store.getProfile();
+        const twin = store.getDigitalTwin();
+        const result = await refineCanonicalStudioTwin({
+          currentTwinDataUrl: twin.canonicalTwinDataUrl,
+          profile,
+          refineNote: body.refineNote,
+          model: body.model || twin.canonicalTwinModel || 'fal-ai/nano-banana-pro/edit',
+          savedSecrets: store.secrets
+        });
         const digitalTwin = store.updateDigitalTwin({
           canonicalTwinDataUrl: result.canonicalTwinDataUrl,
           canonicalTwinModel: result.canonicalTwinModel
         });
         return sendJson(res, 200, { digitalTwin, durationMs: result.durationMs });
+      }
+
+      if (pathname === '/api/vision/analyze-body' && method === 'POST') {
+        const profile = store.getProfile();
+        const va = await analyzeUserBodyAndIdentity({
+          facePhotoDataUrl: profile.facePhotoDataUrl,
+          bodyPhotoDataUrl: profile.bodyPhotoDataUrl || profile.photoDataUrl,
+          heightCm: profile.heightCm,
+          weightKg: profile.weightKg,
+          savedSecrets: store.secrets
+        });
+        const updatedProfile = store.updateProfile({
+          build: va.inferredBuild || profile.build,
+          chestCm: va.measurements?.chestCm || profile.chestCm,
+          shoulderCm: va.measurements?.shoulderCm || profile.shoulderCm,
+          waistCm: va.measurements?.waistCm || profile.waistCm,
+          hipCm: va.measurements?.hipCm || profile.hipCm,
+          inseamCm: va.measurements?.inseamCm || profile.inseamCm,
+          visionProfile: va
+        });
+        return sendJson(res, 200, { visionAnalysis: va, profile: updatedProfile, packs: buildEnrichedPacks() });
+      }
+
+      if (pathname === '/api/garments/infer-from-photo' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const productPhotos = Array.isArray(body.productPhotos) ? body.productPhotos : [];
+        const modelPhotos = Array.isArray(body.modelPhotos) ? body.modelPhotos : [];
+        if (!productPhotos.length && !modelPhotos.length) {
+          return sendJson(res, 400, { error: 'Upload at least 1 garment photo.' });
+        }
+        const inferred = await analyzeGarmentFromPhotos({
+          productPhotos,
+          modelPhotos,
+          savedSecrets: store.secrets
+        });
+        const garment = store.upsertCustomGarment({
+          ...inferred,
+          baseSize: 'M',
+          productPhotos,
+          modelPhotos
+        });
+        return sendJson(res, 201, {
+          garment,
+          inferred,
+          garments: getMergedGarments(),
+          garmentRefs: store.state.garmentRefs
+        });
+      }
+
+      if (pathname === '/api/anchors/infer-from-photo' && method === 'POST') {
+        const body = await readJsonBody(req);
+        if (!body.photoDataUrl || !String(body.photoDataUrl).startsWith('data:image/')) {
+          return sendJson(res, 400, { error: 'Upload a photo of you wearing an owned piece.' });
+        }
+        const profile = store.getProfile();
+        const inferred = await analyzeOwnedFitAnchor({
+          photoDataUrl: body.photoDataUrl,
+          profile,
+          savedSecrets: store.secrets
+        });
+        const anchor = store.addOwnedAnchor({
+          ...inferred,
+          photoDataUrl: body.photoDataUrl
+        });
+        return sendJson(res, 201, { anchor, inferred, ownedAnchors: store.state.ownedAnchors });
       }
 
       if (pathname === '/api/twin/sam3d' && method === 'POST') {
@@ -287,6 +398,8 @@ export function createAppServer({ publicDir, dataDir }) {
           pack,
           outfitReport,
           scenePreset,
+          poseStyle: body.poseStyle || 'editorial',
+          visionProfile: profile.visionProfile || null,
           canonicalTwinDataUrl: body.useCanonicalTwin === false ? null : twin.canonicalTwinDataUrl,
           facePhotoDataUrl: profile.facePhotoDataUrl,
           bodyPhotoDataUrl: body.userPhotoDataUrl ?? profile.bodyPhotoDataUrl ?? profile.photoDataUrl,
@@ -362,6 +475,8 @@ export function createAppServer({ publicDir, dataDir }) {
             pack,
             outfitReport: evalA,
             scenePreset,
+            poseStyle: 'fitcheck',
+            visionProfile: profile.visionProfile || null,
             canonicalTwinDataUrl: body.useCanonicalTwin === false ? null : twin.canonicalTwinDataUrl,
             facePhotoDataUrl: profile.facePhotoDataUrl,
             bodyPhotoDataUrl: profile.bodyPhotoDataUrl ?? profile.photoDataUrl,
@@ -381,6 +496,8 @@ export function createAppServer({ publicDir, dataDir }) {
             pack,
             outfitReport: evalB,
             scenePreset,
+            poseStyle: 'fitcheck',
+            visionProfile: profile.visionProfile || null,
             canonicalTwinDataUrl: body.useCanonicalTwin === false ? null : twin.canonicalTwinDataUrl,
             facePhotoDataUrl: profile.facePhotoDataUrl,
             bodyPhotoDataUrl: profile.bodyPhotoDataUrl ?? profile.photoDataUrl,
