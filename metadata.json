@@ -3,9 +3,10 @@
   "checkpoint_id": "01MB2GB3D5CD5H22A42C3AAYEZ",
   "strategy": "manual-commit",
   "branch": "feat/mobile-app-mvp",
-  "checkpoints_count": 4,
+  "checkpoints_count": 8,
   "files_touched": [
-    "AGENTS.md"
+    "AGENTS.md",
+    "SAUCE.md"
   ],
   "sessions": [
     {
@@ -31,24 +32,30 @@
       "transcript": "/3/full.jsonl",
       "content_hash": "/3/content_hash.txt",
       "prompt": ""
+    },
+    {
+      "metadata": "/4/metadata.json",
+      "transcript": "/4/full.jsonl",
+      "content_hash": "/4/content_hash.txt",
+      "prompt": "/4/prompt.txt"
     }
   ],
   "token_usage": {
-    "input_tokens": 251427,
+    "input_tokens": 1064598,
     "cache_creation_tokens": 0,
-    "cache_read_tokens": 945269,
-    "output_tokens": 47543,
-    "api_call_count": 24
+    "cache_read_tokens": 5487119,
+    "output_tokens": 66226,
+    "api_call_count": 38
   },
   "redaction": {
-    "replacements": 772,
+    "replacements": 893,
     "layers": {
-      "betterleaks": 0,
+      "betterleaks": 12,
       "connection_string": 0,
       "credential_key": 0,
       "credential_value": 0,
       "credentialed_uri": 0,
-      "entropy": 772,
+      "entropy": 881,
       "key_context": 0,
       "provider_token": 0,
       "shell_stdin": 0
