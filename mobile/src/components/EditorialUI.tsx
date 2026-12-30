@@ -128,10 +128,12 @@ export function PhotoFrame({
   return (
     <View style={styles.photoCard}>
       <View style={styles.photoCardHeader}>
-        <Text style={TYPE.micro}>{`${indexLabel} / ${title}`}</Text>
-        <Text style={[TYPE.micro, { color: photoDataUrl ? COLORS.success : COLORS.inkMuted }]}>
-          {photoDataUrl ? 'ACTIVE' : 'EMPTY'}
+        <Text style={[TYPE.micro, { flexShrink: 1 }]} numberOfLines={1}>
+          {`${indexLabel} / ${title}`}
         </Text>
+        {photoDataUrl ? (
+          <Text style={[TYPE.micro, { color: COLORS.success, marginLeft: SPACE.xs }]}>ADDED</Text>
+        ) : null}
       </View>
 
       <Pressable

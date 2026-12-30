@@ -62,6 +62,9 @@ export function normalizeProfile(profile = {}) {
     bodyPhotoDataUrl: profile.bodyPhotoDataUrl || profile.photoDataUrl || null,
     photoDataUrl: profile.bodyPhotoDataUrl || profile.photoDataUrl || null,
     onboardingCompleted: Boolean(profile.onboardingCompleted),
+    stylePreferences: Array.isArray(profile.stylePreferences)
+      ? profile.stylePreferences.filter((s) => typeof s === 'string' && s.trim()).slice(0, 8)
+      : [],
     visionProfile: profile.visionProfile || null,
     heightCm: round1(Number(profile.heightCm) || est.heightCm),
     weightKg: round1(Number(profile.weightKg) || est.weightKg),

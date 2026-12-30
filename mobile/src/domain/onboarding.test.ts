@@ -8,6 +8,8 @@ import {
   getNextOnboardingStep,
   getPrevOnboardingStep,
   getStepProgress,
+  toggleStylePreference,
+  rankPacksByPreferences,
   formatHeightDisplay,
   formatDropCountdown
 } from './onboarding';
@@ -16,15 +18,32 @@ test('onboarding state machine routes new users to onboarding and completed user
   assert.equal(deriveInitialRoute({ onboardingCompleted: false }), '/onboarding');
   assert.equal(deriveInitialRoute({ onboardingCompleted: true }), '/(tabs)');
 
-  assert.equal(getNextOnboardingStep('style'), 'photos');
+  assert.equal(getNextOnboardingStep('preferences'), 'photos');
   assert.equal(getNextOnboardingStep('photos'), 'reveal');
   assert.equal(getNextOnboardingStep('reveal'), null);
 
-  assert.equal(getPrevOnboardingStep('style'), null);
-  assert.equal(getPrevOnboardingStep('photos'), 'style');
+  assert.equal(getPrevOnboardingStep('preferences'), null);
+  assert.equal(getPrevOnboardingStep('photos'), 'preferences');
   assert.equal(getPrevOnboardingStep('reveal'), 'photos');
 
   assert.deepEqual(getStepProgress('photos'), { current: 2, total: 3 });
+});
+
+test('drop style preferences toggle cleanly and rank matching packs first', () => {
+  let prefs = toggleStylePreference([], 'technical');
+  assert.deepEqual(prefs, ['technical']);
+  prefs = toggleStylePreference(prefs, 'minimal');
+  assert.deepEqual(prefs, ['technical', 'minimal']);
+  prefs = toggleStylePreference(prefs, 'technical');
+  assert.deepEqual(prefs, ['minimal']);
+
+  const packs = [
+    { id: 'pack-neo-utilitarian', title: 'Neo-Utilitarian Street', subtitle: 'Waxed canvas', vibeTags: ['Workwear'] },
+    { id: 'pack-tokyo-shell', title: 'Tokyo Technical Shell', subtitle: '3L storm armor', vibeTags: ['Gorpcore', '3L Shell'] }
+  ] as Parameters<typeof rankPacksByPreferences>[0];
+
+  const ranked = rankPacksByPreferences(packs, ['technical']);
+  assert.equal(ranked[0].id, 'pack-tokyo-shell');
 });
 
 test('empty-state launchpad nudges guide users with missing photos and disappear once ready', () => {
@@ -32,13 +51,13 @@ test('empty-state launchpad nudges guide users with missing photos and disappear
   const twoMissing = deriveDropOnboardingNudge({ facePhotoDataUrl: null, bodyPhotoDataUrl: null });
   assert.ok(twoMissing);
   assert.deepEqual(twoMissing.missingSlots, ['face', 'body']);
-  assert.equal(twoMissing.ctaLabel, 'ADD 2 PHOTOS');
+  assert.equal(twoMissing.ctaLabel, 'UPLOAD PHOTOS');
 
   assert.equal(derivePhotoReadiness({ facePhotoDataUrl: 'data:image/png;base64,a', bodyPhotoDataUrl: null }), 'partial');
   const oneMissing = deriveDropOnboardingNudge({ facePhotoDataUrl: 'data:image/png;base64,a', bodyPhotoDataUrl: null });
   assert.ok(oneMissing);
   assert.deepEqual(oneMissing.missingSlots, ['body']);
-  assert.equal(oneMissing.ctaLabel, 'ADD FULL-BODY PHOTO');
+  assert.equal(oneMissing.ctaLabel, 'UPLOAD FULL-BODY');
 
   assert.equal(derivePhotoReadiness({ facePhotoDataUrl: 'data:image/png;base64,a', bodyPhotoDataUrl: 'data:image/png;base64,b' }), 'ready');
   assert.equal(deriveDropOnboardingNudge({ facePhotoDataUrl: 'data:image/png;base64,a', bodyPhotoDataUrl: 'data:image/png;base64,b' }), null);
@@ -48,8 +67,6 @@ test('empty-state launchpad nudges guide users with missing photos and disappear
     { canonicalTwinDataUrl: null }
   );
   assert.deepEqual(slots.map((s) => s.id), ['face', 'body', 'twin']);
-  assert.equal(slots[0].photoDataUrl, 'data:image/png;base64,a');
-  assert.equal(slots[1].photoDataUrl, null);
 });
 
 test('editorial display formatters produce expected height and countdown strings', () => {

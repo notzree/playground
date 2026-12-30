@@ -1,4 +1,11 @@
 export type FitPreference = 'tailored' | 'regular' | 'oversized';
+export type StylePreferenceId =
+  | 'workwear'
+  | 'minimal'
+  | 'technical'
+  | 'streetwear'
+  | 'tailored'
+  | 'archive';
 export type BodyBuild = 'lean' | 'athletic' | 'average' | 'broad' | 'curvy';
 export type GarmentSlot = 'outerwear' | 'top' | 'bottom' | 'footwear' | 'accessory';
 
@@ -21,6 +28,7 @@ export interface UserProfile {
   bodyPhotoDataUrl: string | null;
   photoDataUrl: string | null;
   onboardingCompleted: boolean;
+  stylePreferences: StylePreferenceId[];
   visionProfile: VisionProfile | null;
   heightCm: number;
   weightKg: number;
@@ -74,15 +82,14 @@ export interface PackSocial {
 
 export interface WeeklyPack {
   id: string;
-  dropNumber: string;
+  dropCode: string;
+  weekLabel: string;
+  isLive?: boolean;
   title: string;
   subtitle: string;
-  aesthetic: string;
+  vibeTags: string[];
   bundleDiscountPct: number;
-  heroColor: string;
-  accentColor: string;
   defaultScene: string;
-  editorialNote: string;
   defaultItems: Partial<Record<GarmentSlot, string>>;
   recommendedSizes: Partial<Record<GarmentSlot, string>>;
   totalPrice: number;

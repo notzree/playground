@@ -62,10 +62,10 @@ export default function MyFitsScreen() {
 
         {data.renders.length === 0 ? (
           <EmptyStateCard
-            eyebrow="YOUR PERSONAL LOOKBOOK"
-            headline="No tried-on fits yet"
-            body="Every weekly fit you render on your body lands here with exact sizes and direct links to shop each piece."
-            ctaLabel={firstPack ? `TRY ON ${firstPack.dropNumber}` : 'BROWSE DROP'}
+            eyebrow="FITS"
+            headline="No fits rendered"
+            body="Try on a curated look from the current drop to save it here with sizes and shop links."
+            ctaLabel={firstPack ? `TRY ON ${firstPack.dropCode}` : 'BROWSE DROP'}
             loading={Boolean(firstPack && busyAction === `tryon:${firstPack.id}`)}
             onPress={async () => {
               if (!firstPack) {

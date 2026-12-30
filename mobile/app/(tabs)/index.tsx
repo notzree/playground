@@ -19,7 +19,8 @@ import {
 import {
   deriveDropOnboardingNudge,
   formatDropCountdown,
-  formatHeightDisplay
+  formatHeightDisplay,
+  rankPacksByPreferences
 } from '../../src/domain/onboarding';
 import type { GarmentSlot, WeeklyPack } from '../../src/domain/types';
 import { useAppState } from '../../src/state/AppStateContext';
@@ -56,6 +57,10 @@ export default function DropScreen() {
 
   const nudge = deriveDropOnboardingNudge(data.profile);
   const countdown = formatDropCountdown(data.dropEndsAt);
+  const orderedPacks = rankPacksByPreferences(
+    data.packs,
+    data.profile.stylePreferences || []
+  );
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -96,7 +101,7 @@ export default function DropScreen() {
         <View>
           <Text style={TYPE.label}>PLAYGROUND</Text>
           <Text style={[TYPE.micro, { marginTop: 2 }]}>
-            {`${formatHeightDisplay(data.profile.heightCm)} · ${data.profile.fitPreference}`}
+            {formatHeightDisplay(data.profile.heightCm)}
           </Text>
         </View>
         <View style={styles.countdownBadge}>
@@ -128,7 +133,7 @@ export default function DropScreen() {
           <Text style={TYPE.micro}>{`${data.packs.length} LOOKS`}</Text>
         </View>
 
-        {data.packs.map((pack) => {
+        {orderedPacks.map((pack) => {
           const sizes = getPackSizes(pack);
           const render = latestRenderByPack.get(pack.id);
           const isBusy = busyAction === `tryon:${pack.id}`;
@@ -137,11 +142,14 @@ export default function DropScreen() {
             const id = pack.defaultItems[slot];
             return id ? data.garments[id] : null;
           }).filter((g): g is NonNullable<typeof g> => Boolean(g));
+          const tagLine = (pack.vibeTags || []).slice(0, 2).join(' · ');
 
           return (
             <View key={pack.id} style={styles.packCard}>
               <View style={styles.packMetaBar}>
-                <Text style={TYPE.micro}>{`${pack.dropNumber} · ${pack.aesthetic}`}</Text>
+                <Text style={[TYPE.micro, { flexShrink: 1 }]} numberOfLines={1}>
+                  {tagLine ? `${pack.dropCode} · ${tagLine}` : pack.dropCode}
+                </Text>
                 <Text style={TYPE.mono}>{`${pack.overallFitScore}% FIT`}</Text>
               </View>
 
@@ -154,7 +162,7 @@ export default function DropScreen() {
                   />
                 ) : (
                   <View style={styles.lookEditorialPlate}>
-                    <Text style={TYPE.micro}>CURATED SILHOUETTE</Text>
+                    <Text style={TYPE.micro}>{pack.weekLabel}</Text>
                     <View style={styles.swatchPalette}>
                       {garments.map((g) => (
                         <View
@@ -185,7 +193,7 @@ export default function DropScreen() {
                 <View style={styles.packTitleRow}>
                   <View style={{ flex: 1 }}>
                     <Text style={TYPE.title}>{pack.title}</Text>
-                    <Text style={[TYPE.bodyMuted, { marginTop: 4 }]}>{pack.editorialNote}</Text>
+                    <Text style={[TYPE.bodyMuted, { marginTop: 4 }]}>{pack.subtitle}</Text>
                   </View>
                 </View>
 

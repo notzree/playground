@@ -17,10 +17,11 @@ import {
   PhotoFrame
 } from '../../src/components/EditorialUI';
 import {
-  FIT_PREFERENCE_OPTIONS,
+  DROP_STYLE_PREFERENCES,
   derivePhotoReadiness,
   derivePhotoSlots,
-  formatHeightDisplay
+  formatHeightDisplay,
+  toggleStylePreference
 } from '../../src/domain/onboarding';
 import { useAppState } from '../../src/state/AppStateContext';
 import { COLORS, SPACE, TYPE } from '../../src/theme/tokens';
@@ -142,9 +143,9 @@ export default function PhotosScreen() {
         {ownedAnchors.length === 0 ? (
           <View style={{ marginTop: SPACE.md }}>
             <EmptyStateCard
-              headline="Add a reference outfit you own"
-              body="Drop a fit photo of your favorite tee or jacket so Playground calibrates crop and sleeve lengths to your torso."
-              ctaLabel="+ ADD CLOSET PHOTO"
+              headline="No owned-clothes references"
+              body="Optional. Add a photo of yourself in clothes you own to calibrate garment lengths."
+              ctaLabel="ADD CLOSET PHOTO"
               loading={busyAction === 'anchor'}
               onPress={() =>
                 promptAndPickPhoto((url) => {
@@ -199,7 +200,7 @@ export default function PhotosScreen() {
 
         <View style={styles.sectionDivider} />
 
-        <Text style={TYPE.micro}>FRAME & FIT PREFERENCE</Text>
+        <Text style={TYPE.micro}>DROP PREFERENCES & FRAME</Text>
         <View style={styles.frameBox}>
           <View style={styles.frameRow}>
             <Text style={TYPE.body}>Height</Text>
@@ -230,14 +231,18 @@ export default function PhotosScreen() {
             </View>
           </View>
 
-          <View style={styles.prefRow}>
-            {FIT_PREFERENCE_OPTIONS.map((opt) => {
-              const active = profile.fitPreference === opt.id;
+          <View style={styles.styleWrap}>
+            {DROP_STYLE_PREFERENCES.map((opt) => {
+              const active = (profile.stylePreferences || []).includes(opt.id);
               return (
                 <Pressable
                   key={opt.id}
-                  onPress={() => updateProfile({ fitPreference: opt.id })}
-                  style={[styles.prefBtn, active && styles.prefBtnActive]}
+                  onPress={() =>
+                    updateProfile({
+                      stylePreferences: toggleStylePreference(profile.stylePreferences || [], opt.id)
+                    })
+                  }
+                  style={[styles.styleTagBtn, active && styles.prefBtnActive]}
                 >
                   <Text style={[TYPE.micro, { color: active ? COLORS.inverseInk : COLORS.ink }]}>
                     {opt.label}
@@ -335,13 +340,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center'
   },
-  prefRow: {
+  styleWrap: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: SPACE.xs
   },
-  prefBtn: {
-    flex: 1,
-    minHeight: 38,
+  styleTagBtn: {
+    minHeight: 36,
+    paddingHorizontal: SPACE.sm,
     borderWidth: 1,
     borderColor: COLORS.border,
     alignItems: 'center',

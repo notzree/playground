@@ -1,19 +1,27 @@
-import type { DigitalTwin, FitPreference, UserProfile } from './types';
+import type {
+  DigitalTwin,
+  StylePreferenceId,
+  UserProfile,
+  WeeklyPack
+} from './types';
 
-export type OnboardingStep = 'style' | 'photos' | 'reveal';
+export type OnboardingStep = 'preferences' | 'photos' | 'reveal';
 export type PhotoReadiness = 'none' | 'partial' | 'ready';
 export type ManagedPhotoSlotId = 'face' | 'body' | 'twin';
 
-export const ONBOARDING_STEPS: readonly OnboardingStep[] = ['style', 'photos', 'reveal'] as const;
+export const ONBOARDING_STEPS: readonly OnboardingStep[] = ['preferences', 'photos', 'reveal'] as const;
 
-export const FIT_PREFERENCE_OPTIONS: ReadonlyArray<{
-  id: FitPreference;
+export const DROP_STYLE_PREFERENCES: ReadonlyArray<{
+  id: StylePreferenceId;
   label: string;
-  detail: string;
+  keywords: string[];
 }> = [
-  { id: 'tailored', label: 'TAILORED', detail: 'Clean shoulder line, close drape' },
-  { id: 'regular', label: 'REGULAR', detail: 'Balanced room, true-to-size length' },
-  { id: 'oversized', label: 'OVERSIZED', detail: 'Dropped shoulders, boxy volume' }
+  { id: 'workwear', label: 'WORKWEAR', keywords: ['workwear', 'utilitarian', 'heavyweight', 'boxy'] },
+  { id: 'minimal', label: 'MINIMAL', keywords: ['tonal', 'minimal', 'quiet', 'cashmere'] },
+  { id: 'technical', label: 'TECHNICAL', keywords: ['gorpcore', 'shell', 'articulated', 'technical', 'tokyo'] },
+  { id: 'streetwear', label: 'STREETWEAR', keywords: ['street', 'boxy', 'cropped'] },
+  { id: 'tailored', label: 'TAILORED', keywords: ['tailored', 'wool', 'flannel', 'luxury'] },
+  { id: 'archive', label: 'ARCHIVE', keywords: ['archive', 'heavyweight', 'selvedge'] }
 ];
 
 export interface PhotoSlotCardModel {
@@ -35,7 +43,33 @@ export interface EmptyLaunchpad {
   missingSlots: Array<'face' | 'body'>;
 }
 
-export function derivePhotoReadiness(profile: Pick<UserProfile, 'facePhotoDataUrl' | 'bodyPhotoDataUrl'>): PhotoReadiness {
+export function toggleStylePreference(
+  current: StylePreferenceId[],
+  id: StylePreferenceId
+): StylePreferenceId[] {
+  return current.includes(id) ? current.filter((item) => item !== id) : [...current, id];
+}
+
+export function rankPacksByPreferences(
+  packs: WeeklyPack[],
+  preferences: StylePreferenceId[]
+): WeeklyPack[] {
+  if (!preferences.length) return packs;
+  const keywords = preferences.flatMap(
+    (pref) => DROP_STYLE_PREFERENCES.find((opt) => opt.id === pref)?.keywords || []
+  );
+  return [...packs].sort((a, b) => {
+    const score = (pack: WeeklyPack) => {
+      const hay = `${pack.title} ${pack.subtitle} ${(pack.vibeTags || []).join(' ')}`.toLowerCase();
+      return keywords.reduce((acc, kw) => (hay.includes(kw) ? acc + 1 : acc), 0);
+    };
+    return score(b) - score(a);
+  });
+}
+
+export function derivePhotoReadiness(
+  profile: Pick<UserProfile, 'facePhotoDataUrl' | 'bodyPhotoDataUrl'>
+): PhotoReadiness {
   const hasFace = Boolean(profile.facePhotoDataUrl);
   const hasBody = Boolean(profile.bodyPhotoDataUrl);
   if (hasFace && hasBody) return 'ready';
@@ -76,21 +110,21 @@ export function derivePhotoSlots(
     {
       id: 'face',
       indexLabel: '01',
-      title: 'FACE REFERENCE',
+      title: 'FACE',
       photoDataUrl: profile.facePhotoDataUrl,
-      emptyHeadline: 'Add a clear front-facing photo',
-      emptyHint: 'Even natural light, no hat or sunglasses. Locks facial likeness across drops.',
-      ctaLabel: 'ADD FACE PHOTO',
+      emptyHeadline: 'Face photo',
+      emptyHint: 'Front-facing, natural light, no hat or sunglasses.',
+      ctaLabel: 'UPLOAD FACE',
       required: true
     },
     {
       id: 'body',
       indexLabel: '02',
-      title: 'FULL-BODY REFERENCE',
+      title: 'FULL BODY',
       photoDataUrl: profile.bodyPhotoDataUrl,
-      emptyHeadline: 'Add a head-to-toe photo',
-      emptyHint: 'Stand relaxed facing camera so hem lengths and shoulder drop match your frame.',
-      ctaLabel: 'ADD BODY PHOTO',
+      emptyHeadline: 'Full-body photo',
+      emptyHint: 'Head-to-toe, relaxed stance facing camera.',
+      ctaLabel: 'UPLOAD BODY',
       required: true
     },
     {
@@ -98,9 +132,9 @@ export function derivePhotoSlots(
       indexLabel: '03',
       title: 'STUDIO TWIN',
       photoDataUrl: twin.canonicalTwinDataUrl,
-      emptyHeadline: 'Clean studio canvas not built yet',
-      emptyHint: 'Generated automatically from your face and body photos for consistent lookbook renders.',
-      ctaLabel: 'BUILD STUDIO TWIN',
+      emptyHeadline: 'Not generated',
+      emptyHint: 'Studio reference generated from your face and body photos.',
+      ctaLabel: 'GENERATE TWIN',
       required: false
     }
   ];
@@ -116,20 +150,20 @@ export function deriveDropOnboardingNudge(
 
   if (missing.length === 2) {
     return {
-      eyebrow: 'PERSONALIZE THIS DROP',
-      headline: 'See every fit on your own body',
-      body: 'Add a face and full-body photo once. Takes 30 seconds.',
-      ctaLabel: 'ADD 2 PHOTOS',
+      eyebrow: 'PHOTOS',
+      headline: 'No reference photos',
+      body: 'Upload a face and full-body photo to render fits on yourself.',
+      ctaLabel: 'UPLOAD PHOTOS',
       missingSlots: missing
     };
   }
 
   const label = missing[0] === 'face' ? 'face' : 'full-body';
   return {
-    eyebrow: 'ONE PHOTO LEFT',
-    headline: `Add your ${label} photo for sharper renders`,
-    body: 'Completing both references locks your proportions and likeness.',
-    ctaLabel: `ADD ${label.toUpperCase()} PHOTO`,
+    eyebrow: 'PHOTOS',
+    headline: `Missing ${label} photo`,
+    body: `Add a ${label} photo in your library to complete try-on references.`,
+    ctaLabel: `UPLOAD ${label.toUpperCase()}`,
     missingSlots: missing
   };
 }

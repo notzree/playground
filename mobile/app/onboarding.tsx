@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { router } from 'expo-router';
 import {
   ActivityIndicator,
@@ -17,15 +17,17 @@ import {
   PhotoFrame
 } from '../src/components/EditorialUI';
 import {
-  FIT_PREFERENCE_OPTIONS,
+  DROP_STYLE_PREFERENCES,
   derivePhotoReadiness,
   formatHeightDisplay,
   getNextOnboardingStep,
   getPrevOnboardingStep,
   getStepProgress,
+  rankPacksByPreferences,
+  toggleStylePreference,
   type OnboardingStep
 } from '../src/domain/onboarding';
-import type { FitPreference, FitRender } from '../src/domain/types';
+import type { FitRender, StylePreferenceId } from '../src/domain/types';
 import { useAppState } from '../src/state/AppStateContext';
 import { COLORS, SPACE, TYPE } from '../src/theme/tokens';
 import { promptAndPickPhoto } from '../src/utils/photoPicker';
@@ -42,36 +44,40 @@ export default function OnboardingScreen() {
     clearError
   } = useAppState();
 
-  const [step, setStep] = useState<OnboardingStep>('style');
+  const [step, setStep] = useState<OnboardingStep>('preferences');
   const [heightCm, setHeightCm] = useState<number>(data?.profile.heightCm || 178);
-  const [fitPreference, setFitPreference] = useState<FitPreference>(
-    data?.profile.fitPreference || 'oversized'
+  const [stylePreferences, setStylePreferences] = useState<StylePreferenceId[]>(
+    data?.profile.stylePreferences || []
   );
   const [firstFit, setFirstFit] = useState<FitRender | null>(null);
   const [generatingFirstFit, setGeneratingFirstFit] = useState(false);
   const revealTriggeredRef = useRef(false);
 
   const profile = data?.profile;
-  const featuredPack = data?.packs[0];
+  const rankedPacks = useMemo(
+    () => (data ? rankPacksByPreferences(data.packs, stylePreferences) : []),
+    [data, stylePreferences]
+  );
+  const matchedPack = rankedPacks[0];
   const progress = getStepProgress(step);
-  const readiness = profile
-    ? derivePhotoReadiness(profile)
-    : 'none';
+  const readiness = profile ? derivePhotoReadiness(profile) : 'none';
 
   useEffect(() => {
     if (profile) {
       setHeightCm(profile.heightCm);
-      setFitPreference(profile.fitPreference);
+      if (profile.stylePreferences?.length) {
+        setStylePreferences(profile.stylePreferences);
+      }
     }
-  }, [profile?.heightCm, profile?.fitPreference]);
+  }, [profile?.heightCm, profile?.stylePreferences]);
 
   useEffect(() => {
-    if (step !== 'reveal' || !featuredPack || revealTriggeredRef.current) return;
+    if (step !== 'reveal' || !matchedPack || revealTriggeredRef.current) return;
     revealTriggeredRef.current = true;
     setGeneratingFirstFit(true);
     generateFit({
-      packId: featuredPack.id,
-      sizes: featuredPack.recommendedSizes,
+      packId: matchedPack.id,
+      sizes: matchedPack.recommendedSizes,
       sceneId: 'studio-editorial',
       poseStyle: 'editorial'
     })
@@ -79,9 +85,9 @@ export default function OnboardingScreen() {
         if (render) setFirstFit(render);
       })
       .finally(() => setGeneratingFirstFit(false));
-  }, [step, featuredPack, generateFit]);
+  }, [step, matchedPack, generateFit]);
 
-  if (!data || !profile || !featuredPack) {
+  if (!data || !profile || !matchedPack) {
     return (
       <SafeAreaView style={styles.screen}>
         <View style={styles.centerState}>
@@ -99,10 +105,10 @@ export default function OnboardingScreen() {
   const handleStep1Continue = async () => {
     await updateProfile({
       heightCm,
-      fitPreference,
+      stylePreferences,
       recalculateMeasurements: true
     });
-    const next = getNextOnboardingStep('style');
+    const next = getNextOnboardingStep('preferences');
     if (next) setStep(next);
   };
 
@@ -123,7 +129,7 @@ export default function OnboardingScreen() {
     router.replace('/(tabs)');
   };
 
-  const packGarments = Object.values(featuredPack.defaultItems)
+  const packGarments = Object.values(matchedPack.defaultItems)
     .map((id) => (id ? data.garments[id] : null))
     .filter((g): g is NonNullable<typeof g> => Boolean(g));
 
@@ -131,7 +137,7 @@ export default function OnboardingScreen() {
     <SafeAreaView style={styles.screen} edges={['top', 'bottom']}>
       <View style={styles.topBar}>
         <View style={styles.topBarLeft}>
-          {step !== 'style' ? (
+          {step !== 'preferences' ? (
             <Pressable onPress={handleBack} hitSlop={8}>
               <Text style={TYPE.micro}>← BACK</Text>
             </Pressable>
@@ -140,9 +146,7 @@ export default function OnboardingScreen() {
           )}
         </View>
         <Text style={TYPE.mono}>{`0${progress.current} / 0${progress.total}`}</Text>
-        <Pressable onPress={handleSkip} hitSlop={8}>
-          <Text style={[TYPE.micro, { color: COLORS.ink }]}>SKIP</Text>
-        </Pressable>
+        <View style={styles.topBarRight} />
       </View>
 
       <View style={styles.progressTrack}>
@@ -157,25 +161,36 @@ export default function OnboardingScreen() {
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <ErrorBanner message={error} onDismiss={clearError} />
 
-        {step === 'style' ? (
+        {step === 'preferences' ? (
           <View>
-            <Text style={TYPE.micro}>{`${featuredPack.dropNumber} · WEEKLY CURATED FITS`}</Text>
-            <Text style={[TYPE.display, { marginTop: SPACE.sm }]}>
-              Full fits, rendered on your real body.
-            </Text>
+            <Text style={TYPE.micro}>01 · DROP PREFERENCES</Text>
+            <Text style={[TYPE.display, { marginTop: SPACE.sm }]}>What do you wear?</Text>
             <Text style={[TYPE.bodyMuted, { marginTop: SPACE.sm }]}>
-              Set your frame and silhouette preference in ten seconds. Change anything later.
+              Select styles for your weekly drops. You can change these anytime.
             </Text>
 
-            <View style={styles.dropPreviewStrip}>
-              <View style={styles.dropPreviewTop}>
-                <Text style={TYPE.micro}>THIS WEEK</Text>
-                <Text style={TYPE.micro}>{`${data.packs.length} FULL FITS`}</Text>
-              </View>
-              <Text style={[TYPE.body, { marginTop: SPACE.xs }]}>{featuredPack.title}</Text>
-              <Text style={[TYPE.bodyMuted, { fontSize: 12, marginTop: 2 }]}>
-                {featuredPack.subtitle}
-              </Text>
+            <View style={styles.styleGrid}>
+              {DROP_STYLE_PREFERENCES.map((opt) => {
+                const active = stylePreferences.includes(opt.id);
+                return (
+                  <Pressable
+                    key={opt.id}
+                    onPress={() =>
+                      setStylePreferences((prev) => toggleStylePreference(prev, opt.id))
+                    }
+                    style={[styles.styleCell, active && styles.styleCellActive]}
+                  >
+                    <Text
+                      style={[
+                        TYPE.label,
+                        active && { color: COLORS.inverseInk }
+                      ]}
+                    >
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
             </View>
 
             <View style={styles.sectionBlock}>
@@ -219,56 +234,15 @@ export default function OnboardingScreen() {
                 </Pressable>
               </View>
             </View>
-
-            <View style={styles.sectionBlock}>
-              <Text style={TYPE.micro}>SILHOUETTE PREFERENCE</Text>
-              <View style={{ marginTop: SPACE.sm, gap: SPACE.sm }}>
-                {FIT_PREFERENCE_OPTIONS.map((opt) => {
-                  const active = fitPreference === opt.id;
-                  return (
-                    <Pressable
-                      key={opt.id}
-                      onPress={() => setFitPreference(opt.id)}
-                      style={[styles.optionCard, active && styles.optionCardActive]}
-                    >
-                      <View style={styles.optionHeader}>
-                        <Text style={[TYPE.label, active && { color: COLORS.inverseInk }]}>
-                          {opt.label}
-                        </Text>
-                        <Text
-                          style={[
-                            TYPE.micro,
-                            { color: active ? COLORS.inverseInk : COLORS.inkMuted }
-                          ]}
-                        >
-                          {active ? 'SELECTED' : ''}
-                        </Text>
-                      </View>
-                      <Text
-                        style={[
-                          TYPE.bodyMuted,
-                          { fontSize: 12, marginTop: 4 },
-                          active && { color: '#D4D4CE' }
-                        ]}
-                      >
-                        {opt.detail}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
           </View>
         ) : null}
 
         {step === 'photos' ? (
           <View>
-            <Text style={TYPE.micro}>REFERENCE PHOTOS · 30 SECONDS</Text>
-            <Text style={[TYPE.display, { marginTop: SPACE.sm }]}>
-              Two photos unlock every drop.
-            </Text>
+            <Text style={TYPE.micro}>02 · PHOTOS</Text>
+            <Text style={[TYPE.display, { marginTop: SPACE.sm }]}>Reference photos</Text>
             <Text style={[TYPE.bodyMuted, { marginTop: SPACE.sm }]}>
-              Natural daylight works best. Photos stay private and can be replaced or deleted anytime.
+              Private. Used to render garments on your frame. Replace or delete anytime.
             </Text>
 
             <View style={styles.photoGrid}>
@@ -277,8 +251,8 @@ export default function OnboardingScreen() {
                   indexLabel="01"
                   title="FACE"
                   photoDataUrl={profile.facePhotoDataUrl}
-                  emptyHeadline="Clear face photo"
-                  emptyHint="Front-facing, no hat or sunglasses."
+                  emptyHeadline="Face photo"
+                  emptyHint="Front-facing, natural light, no hat."
                   ctaLabel="ADD FACE"
                   loading={busyAction === 'profile'}
                   onAddOrReplace={() =>
@@ -294,8 +268,8 @@ export default function OnboardingScreen() {
                   indexLabel="02"
                   title="FULL BODY"
                   photoDataUrl={profile.bodyPhotoDataUrl}
-                  emptyHeadline="Head-to-toe"
-                  emptyHint="Relaxed stance so lengths match your frame."
+                  emptyHeadline="Full body"
+                  emptyHint="Head-to-toe, relaxed stance."
                   ctaLabel="ADD BODY"
                   loading={busyAction === 'profile'}
                   onAddOrReplace={() =>
@@ -311,10 +285,10 @@ export default function OnboardingScreen() {
             <View style={styles.readinessNote}>
               <Text style={TYPE.micro}>
                 {readiness === 'ready'
-                  ? '2 OF 2 READY · FULL LIKENESS & PROPORTION LOCK'
+                  ? '2 OF 2 UPLOADED'
                   : readiness === 'partial'
-                    ? '1 OF 2 ADDED · ADD THE SECOND FOR FULL ACCURACY, OR CONTINUE NOW'
-                    : 'OPTIONAL · YOU CAN BROWSE DROP 01 FIRST AND ADD PHOTOS LATER'}
+                    ? '1 OF 2 UPLOADED · ADD THE SECOND OR CONTINUE'
+                    : 'OPTIONAL · YOU CAN UPLOAD PHOTOS LATER'}
               </Text>
             </View>
           </View>
@@ -324,23 +298,21 @@ export default function OnboardingScreen() {
           <View>
             <Text style={[TYPE.micro, { color: firstFit ? COLORS.success : COLORS.inkMuted }]}>
               {generatingFirstFit
-                ? 'TAILORING DROP 01 TO YOUR FRAME'
+                ? '03 · GENERATING FIT'
                 : firstFit
-                  ? '✓ FIRST CURATED FIT READY'
-                  : 'DROP 01 PREVIEW'}
+                  ? `03 · ${matchedPack.dropCode}`
+                  : '03 · PREVIEW'}
             </Text>
-            <Text style={[TYPE.display, { marginTop: SPACE.xs }]}>{featuredPack.title}</Text>
+            <Text style={[TYPE.display, { marginTop: SPACE.xs }]}>{matchedPack.title}</Text>
             <Text style={[TYPE.bodyMuted, { marginTop: SPACE.xs }]}>
-              {`Sized for ${formatHeightDisplay(profile.heightCm)} · ${profile.fitPreference.toUpperCase()} silhouette.`}
+              {matchedPack.subtitle}
             </Text>
 
             <View style={styles.revealFrame}>
               {generatingFirstFit ? (
                 <View style={styles.centerState}>
                   <ActivityIndicator size="small" color={COLORS.ink} />
-                  <Text style={[TYPE.micro, { marginTop: SPACE.md }]}>
-                    RENDERING YOUR FIT...
-                  </Text>
+                  <Text style={[TYPE.micro, { marginTop: SPACE.md }]}>RENDERING...</Text>
                 </View>
               ) : firstFit?.imageDataUrl ? (
                 <Image
@@ -350,25 +322,25 @@ export default function OnboardingScreen() {
                 />
               ) : (
                 <View style={styles.centerState}>
-                  <Text style={TYPE.bodyMuted}>Preview unavailable. Enter Drop 01 to retry.</Text>
+                  <Text style={TYPE.bodyMuted}>Unable to generate preview.</Text>
                 </View>
               )}
             </View>
 
             {firstFit ? (
               <View style={styles.revealMetaStrip}>
-                <Text style={TYPE.micro}>{`FIT MATCH ${firstFit.overallFitScore}%`}</Text>
-                <Text style={TYPE.mono}>{`BUNDLE $${featuredPack.bundlePrice}`}</Text>
+                <Text style={TYPE.micro}>{`FIT ${firstFit.overallFitScore}%`}</Text>
+                <Text style={TYPE.mono}>{`$${matchedPack.bundlePrice}`}</Text>
               </View>
             ) : null}
 
             <View style={{ marginTop: SPACE.lg }}>
-              <Text style={TYPE.micro}>PIECES IN THIS FIT</Text>
+              <Text style={TYPE.micro}>PIECES</Text>
               {packGarments.slice(0, 4).map((g) => (
                 <GarmentShopRow
                   key={g.id}
                   garment={g}
-                  selectedSize={featuredPack.recommendedSizes[g.slot]}
+                  selectedSize={matchedPack.recommendedSizes[g.slot]}
                 />
               ))}
             </View>
@@ -377,26 +349,30 @@ export default function OnboardingScreen() {
       </ScrollView>
 
       <View style={styles.footerBar}>
-        {step === 'style' ? (
-          <HairlineButton
-            label="CONTINUE TO PHOTOS"
-            onPress={handleStep1Continue}
-            loading={busyAction === 'profile'}
-          />
+        {step === 'preferences' ? (
+          <View style={{ gap: SPACE.xs }}>
+            <HairlineButton
+              label="CONTINUE"
+              onPress={handleStep1Continue}
+              loading={busyAction === 'profile'}
+            />
+            <HairlineButton label="SKIP FOR NOW" variant="ghost" onPress={handleSkip} />
+          </View>
         ) : null}
 
         {step === 'photos' ? (
-          <View style={{ gap: SPACE.sm }}>
+          <View style={{ gap: SPACE.xs }}>
             <HairlineButton
-              label={readiness === 'none' ? 'PREVIEW DROP 01 FIRST' : 'RENDER MY FIRST FIT'}
+              label={readiness === 'none' ? 'CONTINUE' : 'GENERATE FIT'}
               onPress={handleStep2Continue}
             />
+            <HairlineButton label="SKIP FOR NOW" variant="ghost" onPress={handleSkip} />
           </View>
         ) : null}
 
         {step === 'reveal' ? (
           <HairlineButton
-            label="ENTER DROP 01"
+            label="ENTER"
             onPress={handleFinish}
             disabled={generatingFirstFit}
             loading={busyAction === 'profile'}
@@ -422,6 +398,9 @@ const styles = StyleSheet.create({
   topBarLeft: {
     minWidth: 96
   },
+  topBarRight: {
+    minWidth: 96
+  },
   progressTrack: {
     height: 1,
     backgroundColor: COLORS.border,
@@ -435,19 +414,28 @@ const styles = StyleSheet.create({
     padding: SPACE.md,
     paddingBottom: SPACE.xxl
   },
-  dropPreviewStrip: {
-    marginTop: SPACE.lg,
-    padding: SPACE.md,
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border
-  },
-  dropPreviewTop: {
+  styleGrid: {
     flexDirection: 'row',
-    justifyContent: 'space-between'
+    flexWrap: 'wrap',
+    gap: SPACE.sm,
+    marginTop: SPACE.lg
+  },
+  styleCell: {
+    width: '48.5%',
+    minHeight: 54,
+    paddingHorizontal: SPACE.md,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.bg,
+    alignItems: 'center',
+    justifyContent: 'center'
+  },
+  styleCellActive: {
+    backgroundColor: COLORS.ink,
+    borderColor: COLORS.ink
   },
   sectionBlock: {
-    marginTop: SPACE.lg
+    marginTop: SPACE.xl
   },
   sectionHeaderRow: {
     flexDirection: 'row',
@@ -499,21 +487,6 @@ const styles = StyleSheet.create({
   },
   presetChipTextActive: {
     color: COLORS.inverseInk
-  },
-  optionCard: {
-    padding: SPACE.md,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    backgroundColor: COLORS.bg
-  },
-  optionCardActive: {
-    backgroundColor: COLORS.ink,
-    borderColor: COLORS.ink
-  },
-  optionHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center'
   },
   photoGrid: {
     flexDirection: 'row',
